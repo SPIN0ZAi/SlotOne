@@ -133,8 +133,122 @@
         document.getElementById("meta-last-played").textContent = ev.lastPlayedUtc ? ev.lastPlayedUtc.slice(0, 16).replace("T", " ") : "Just now";
         showToast(`Session saved (${formatDuration(ev.totalSeconds || 0)} total).`);
       }
+    } else if (ev.type === "rescue_progress") {
+      const box = document.getElementById("rescue-progress-box");
+      box.classList.remove("hidden");
+      const pct = ev.total ? Math.round((ev.done / ev.total) * 100) : 0;
+      document.getElementById("rescue-progress-label").textContent = ev.phase === "export" ? "Packing PC Rescue ZIP…" : "Restoring saves onto this PC…";
+      document.getElementById("rescue-progress-pct").textContent = `${pct}%`;
+      document.getElementById("rescue-bar-fill").style.width = `${pct}%`;
+      document.getElementById("rescue-progress-sub").textContent = `[${ev.done}/${ev.total}] ${ev.name}`;
+    } else if (ev.type === "rescue_export_done") {
+      document.getElementById("rescue-progress-box").classList.add("hidden");
+      const done = document.getElementById("rescue-done-box");
+      done.classList.remove("hidden");
+      if (ev.ok) {
+        const r = ev.report;
+        done.innerHTML = `<strong>All set to format safely!</strong><br/>Packed <strong>${r.games_packed} games</strong> (${r.files_packed} files) · ${formatBytes(r.raw_bytes)} raw → <strong>${formatBytes(r.archive_bytes)} ZIP</strong><br/><code style="font-size:11px;opacity:.8">${r.archive_path}</code>`;
+        launchConfetti();
+        showToast(`Rescue ZIP created (${formatBytes(r.archive_bytes)})!`);
+      } else {
+        done.textContent = `Export failed: ${ev.error}`;
+      }
+    } else if (ev.type === "rescue_restore_done") {
+      document.getElementById("rescue-progress-box").classList.add("hidden");
+      document.getElementById("rescue-preview-box").classList.add("hidden");
+      const done = document.getElementById("rescue-done-box");
+      done.classList.remove("hidden");
+      if (ev.ok) {
+        const r = ev.report;
+        done.innerHTML = `<strong>Welcome back! Everything is restored.</strong><br/>Restored <strong>${r.games_restored} games</strong> (${r.files_restored} files) · Created <strong>${r.dirs_created}</strong> missing folder(s) · ${r.safety_snapshots} safety backup(s) · ${r.checksum_errors.length} checksum error(s).`;
+        launchConfetti();
+        scan(true);
+      } else {
+        done.textContent = `Restore failed: ${ev.error}`;
+      }
     }
   };
+
+  let pendingRescueZip = null;
+  function launchConfetti() {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const canvas = document.getElementById("confetti-canvas");
+    if (!canvas) return;
+    canvas.classList.remove("hidden");
+    const ctx = canvas.getContext("2d");
+    const w = (canvas.width = canvas.offsetWidth || 600);
+    const h = (canvas.height = canvas.offsetHeight || 420);
+    const colors = ["#ff7f76", "#fce3cf", "#8b6ff7", "#34d399", "#fbbf24", "#ffffff"];
+    const pieces = Array.from({ length: 70 }, () => ({
+      x: Math.random() * w,
+      y: -10 - Math.random() * 80,
+      vx: (Math.random() - 0.5) * 4,
+      vy: 2 + Math.random() * 4,
+      size: 4 + Math.random() * 6,
+      color: colors[Math.floor(Math.random() * colors.length)],
+      rot: Math.random() * Math.PI,
+    }));
+    let frames = 0;
+    const step = () => {
+      frames++;
+      ctx.clearRect(0, 0, w, h);
+      for (const p of pieces) {
+        p.x += p.vx; p.y += p.vy; p.rot += 0.1;
+        ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot);
+        ctx.fillStyle = p.color; ctx.fillRect(-p.size / 2, -p.size / 2, p.size, p.size * 0.65);
+        ctx.restore();
+      }
+      if (frames < 110) requestAnimationFrame(step);
+      else canvas.classList.add("hidden");
+    };
+    requestAnimationFrame(step);
+  }
+
+  async function openRescueModal(autoPick = false) {
+    const dlg = document.getElementById("rescue-dialog");
+    document.getElementById("rescue-done-box").classList.add("hidden");
+    document.getElementById("rescue-preview-box").classList.add("hidden");
+    document.getElementById("rescue-progress-box").classList.add("hidden");
+    if (!dlg.open) dlg.showModal();
+    if (autoPick) await pickAndPreviewRescue();
+  }
+
+  async function startRescueExport() {
+    document.getElementById("rescue-done-box").classList.add("hidden");
+    document.getElementById("rescue-preview-box").classList.add("hidden");
+    try {
+      const res = await ipc("export_rescue");
+      if (res.cancelled) return;
+      document.getElementById("rescue-progress-box").classList.remove("hidden");
+      document.getElementById("rescue-progress-label").textContent = "Starting PC Rescue backup…";
+    } catch (err) { showToast(`Export error: ${err.message}`); }
+  }
+
+  async function pickAndPreviewRescue() {
+    try {
+      const res = await ipc("preview_rescue");
+      if (res.cancelled) return;
+      pendingRescueZip = res.zipPath;
+      const p = res.preview;
+      document.getElementById("rescue-summary").textContent =
+        `From ${p.source_host} (${p.created_utc.slice(0, 10)}) — ${p.total_games} games · ${p.total_files} files · ${formatBytes(p.total_raw_bytes)}`;
+      const list = document.getElementById("rescue-preview-list");
+      list.innerHTML = "";
+      p.games.slice(0, 40).forEach((g) => {
+        const row = document.createElement("div"); row.className = "rescue-row";
+        row.innerHTML = `<span><strong></strong> (${g.file_count})</span><code></code>`;
+        row.querySelector("strong").textContent = g.game_name;
+        row.querySelector("code").textContent = `${g.will_create_dir ? "[NEW] " : ""}${g.destination_path}`;
+        list.appendChild(row);
+      });
+      if (p.games.length > 40) {
+        const more = document.createElement("div"); more.className = "muted"; more.style.fontSize = "11px";
+        more.textContent = `+ ${p.games.length - 40} more game(s)…`;
+        list.appendChild(more);
+      }
+      document.getElementById("rescue-preview-box").classList.remove("hidden");
+    } catch (err) { showToast(`Invalid Rescue Pack: ${err.message}`); }
+  }
 
   function formatDuration(sec) {
     if (!sec || sec < 1) return "0m";
@@ -1076,6 +1190,25 @@
   document.getElementById("sort-select").addEventListener("change", (e) => { sortMode = e.target.value; renderLibrary(); });
   document.getElementById("view-grid").addEventListener("click", () => { viewMode = "grid"; document.getElementById("view-grid").classList.add("active"); document.getElementById("view-list").classList.remove("active"); renderLibrary(); });
   document.getElementById("view-list").addEventListener("click", () => { viewMode = "list"; document.getElementById("view-list").classList.add("active"); document.getElementById("view-grid").classList.remove("active"); renderLibrary(); });
+  document.getElementById("btn-rescue-open").addEventListener("click", () => openRescueModal(false));
+  document.getElementById("btn-rescue-export-inline").addEventListener("click", () => { openRescueModal(false); startRescueExport(); });
+  document.getElementById("btn-rescue-import-inline").addEventListener("click", () => openRescueModal(true));
+  document.getElementById("btn-rescue-close").addEventListener("click", () => document.getElementById("rescue-dialog").close());
+  document.getElementById("btn-rescue-export").addEventListener("click", startRescueExport);
+  document.getElementById("btn-rescue-pick").addEventListener("click", pickAndPreviewRescue);
+  document.getElementById("btn-rescue-cancel-preview").addEventListener("click", () => {
+    document.getElementById("rescue-preview-box").classList.add("hidden");
+    pendingRescueZip = null;
+  });
+  document.getElementById("btn-rescue-confirm-restore").addEventListener("click", async () => {
+    if (!pendingRescueZip) return;
+    try {
+      await ipc("restore_rescue", { zipPath: pendingRescueZip });
+      document.getElementById("rescue-progress-box").classList.remove("hidden");
+      document.getElementById("rescue-progress-label").textContent = "Restoring every game save…";
+    } catch (err) { showToast(`Restore failed: ${err.message}`); }
+  });
+
   document.getElementById("btn-scan").addEventListener("click", () => scan(true));
   document.getElementById("btn-fetch-art").addEventListener("click", () => triggerArtworkFetch(true));
   document.getElementById("art-status-pill").addEventListener("click", () => switchView("settings"));

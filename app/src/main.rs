@@ -6,8 +6,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use slotone_core::{
-    CustomGamesFile, Vault, create_snapshot, diff_snapshots, format_bytes, make_custom_game,
-    parse_ludusavi_manifest_yaml, restore_snapshot, scan_all, sync_vaults,
+    CustomGamesFile, Vault, create_snapshot, diff_snapshots, export_rescue_pack, format_bytes,
+    inspect_rescue_pack, make_custom_game, parse_ludusavi_manifest_yaml, restore_rescue_pack,
+    restore_snapshot, scan_all, sync_vaults,
 };
 
 fn default_data_root() -> PathBuf {
@@ -76,6 +77,9 @@ USAGE:
   slotone import-manifest <yaml_file> [--os windows|linux] [--store <name>] [--accept-drift]
                                               Import a Ludusavi-format YAML manifest with drift safety
   slotone export-custom <out_json_file>       Export registered custom games & fingerprints
+  slotone export-pc <out.zip> [--json]        Pack every discovered save + favorites into a portable ZIP
+  slotone import-pc <in.zip> [--dry-run] [--json]
+                                              Preview or restore a PC Rescue ZIP onto this machine
   slotone --help | -h                         Show this help
 ",
         env!("CARGO_PKG_VERSION")
@@ -519,6 +523,109 @@ fn run_cli(args: &[String]) -> Result<(), String> {
                 file.games.len(),
                 args[1]
             );
+            Ok(())
+        }
+        "export-pc" => {
+            if args.len() < 2 {
+                return Err("Usage: slotone export-pc <out.zip> [--json]".into());
+            }
+            let custom = CustomGamesFile::load(&custom_path).map_err(|e| e.to_string())?;
+            let saves = scan_all(&custom, &[], None, false);
+            let telem_path = default_data_root().join("telemetry.json");
+            let rep = export_rescue_pack(
+                &saves,
+                Path::new(&args[1]),
+                telem_path.is_file().then_some(telem_path.as_path()),
+                custom_path.is_file().then_some(custom_path.as_path()),
+                |i, n, name| {
+                    if !json_out {
+                        eprint!("\r[{i}/{n}] Packing {name:<40}");
+                    }
+                },
+            )
+            .map_err(|e| e.to_string())?;
+            if json_out {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&rep).map_err(|e| e.to_string())?
+                );
+            } else {
+                eprintln!();
+                println!(
+                    "PC Rescue Pack saved: {} ({} games, {} files, {} raw -> {} compressed)",
+                    rep.archive_path,
+                    rep.games_packed,
+                    rep.files_packed,
+                    format_bytes(rep.raw_bytes),
+                    format_bytes(rep.archive_bytes)
+                );
+            }
+            Ok(())
+        }
+        "import-pc" => {
+            if args.len() < 2 {
+                return Err("Usage: slotone import-pc <in.zip> [--dry-run] [--json]".into());
+            }
+            let zip_path = Path::new(&args[1]);
+            if has_flag(args, "--dry-run") {
+                let preview = inspect_rescue_pack(zip_path).map_err(|e| e.to_string())?;
+                if json_out {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&preview).map_err(|e| e.to_string())?
+                    );
+                } else {
+                    println!(
+                        "Rescue Pack from {} ({}): {} games, {} files, {} raw",
+                        preview.source_host,
+                        preview.created_utc,
+                        preview.total_games,
+                        preview.total_files,
+                        format_bytes(preview.total_raw_bytes)
+                    );
+                    for g in preview.games.iter().take(20) {
+                        println!(
+                            "  - {} ({} files) -> {}{}",
+                            g.game_name,
+                            g.file_count,
+                            g.destination_path,
+                            if g.will_create_dir { " [NEW DIR]" } else { "" }
+                        );
+                    }
+                }
+            } else {
+                let vault = Vault::open(&vault_dir).map_err(|e| e.to_string())?;
+                let telem_path = default_data_root().join("telemetry.json");
+                let rep = restore_rescue_pack(
+                    zip_path,
+                    Some(&vault),
+                    Some(&telem_path),
+                    Some(&custom_path),
+                    None,
+                    |i, n, name| {
+                        if !json_out {
+                            eprint!("\r[{i}/{n}] Restoring {name:<40}");
+                        }
+                    },
+                )
+                .map_err(|e| e.to_string())?;
+                if json_out {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&rep).map_err(|e| e.to_string())?
+                    );
+                } else {
+                    eprintln!();
+                    println!(
+                        "Welcome back! Restored {} games ({} files, {} dir(s) created, {} safety backup(s), {} checksum error(s)).",
+                        rep.games_restored,
+                        rep.files_restored,
+                        rep.dirs_created,
+                        rep.safety_snapshots,
+                        rep.checksum_errors.len()
+                    );
+                }
+            }
             Ok(())
         }
         other => Err(format!("Unknown command '{other}'. Run `slotone --help`.")),

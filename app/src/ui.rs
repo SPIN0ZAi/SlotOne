@@ -9,8 +9,9 @@ use serde_json::{Value, json};
 use slotone_core::discovery::list_save_files;
 use slotone_core::{
     CustomGamesFile, InstalledGame, LaunchTarget, Vault, create_snapshot, discover_installed_games,
-    format_bytes, format_unix_utc, launch_game_target, link_save_to_game, make_custom_game,
-    normalize_match_key, restore_snapshot, scan_all, sync_vaults,
+    export_rescue_pack, format_bytes, format_unix_utc, inspect_rescue_pack, launch_game_target,
+    link_save_to_game, make_custom_game, normalize_match_key, restore_rescue_pack,
+    restore_snapshot, scan_all, sync_vaults,
 };
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
@@ -1097,6 +1098,121 @@ fn handle_ipc(raw: &str, ctx: &UiContext) -> Value {
                 let rep = sync_vaults(&ctx.vault, &remote).map_err(|e| e.to_string())?;
                 Ok(json!({ "report": rep }))
             }
+        }
+        "export_rescue" => {
+            let default_name = format!(
+                "SlotOne-PC-Rescue-{}.zip",
+                format_unix_utc(now_unix())
+                    .chars()
+                    .take(10)
+                    .collect::<String>()
+            );
+            let Some(out_zip) = rfd::FileDialog::new()
+                .set_file_name(&default_name)
+                .add_filter("ZIP Archive", &["zip"])
+                .save_file()
+            else {
+                return Ok(json!({ "cancelled": true }));
+            };
+            let custom = CustomGamesFile::load(&ctx.custom_path).map_err(|e| e.to_string())?;
+            let saves = scan_all(&custom, &[], None, false);
+            let telem_path = ctx.telemetry_path.clone();
+            let custom_path = ctx.custom_path.clone();
+            let proxy = ctx.proxy.clone();
+            thread::spawn(move || {
+                let res = export_rescue_pack(
+                    &saves,
+                    &out_zip,
+                    telem_path.is_file().then_some(telem_path.as_path()),
+                    custom_path.is_file().then_some(custom_path.as_path()),
+                    |done, total, name| {
+                        let ev = json!({
+                            "type": "rescue_progress",
+                            "phase": "export",
+                            "done": done,
+                            "total": total,
+                            "name": name,
+                        });
+                        let enc = serde_json::to_string(&ev).unwrap_or_default();
+                        let _ = proxy.send_event(UserEvent::EvalScript(format!(
+                            "window.__slotoneEvent && window.__slotoneEvent({enc});"
+                        )));
+                    },
+                );
+                let ev = match res {
+                    Ok(rep) => json!({ "type": "rescue_export_done", "ok": true, "report": rep }),
+                    Err(e) => {
+                        json!({ "type": "rescue_export_done", "ok": false, "error": e.to_string() })
+                    }
+                };
+                let enc = serde_json::to_string(&ev).unwrap_or_default();
+                let _ = proxy.send_event(UserEvent::EvalScript(format!(
+                    "window.__slotoneEvent && window.__slotoneEvent({enc});"
+                )));
+            });
+            Ok(json!({ "started": true }))
+        }
+        "preview_rescue" => {
+            let Some(zip_path) = rfd::FileDialog::new()
+                .add_filter("SlotOne Rescue Pack", &["zip"])
+                .pick_file()
+            else {
+                return Ok(json!({ "cancelled": true }));
+            };
+            let preview = inspect_rescue_pack(&zip_path).map_err(|e| e.to_string())?;
+            Ok(json!({ "zipPath": zip_path.display().to_string(), "preview": preview }))
+        }
+        "restore_rescue" => {
+            let zip_str = msg.get("zipPath").and_then(|v| v.as_str()).unwrap_or("");
+            if zip_str.trim().is_empty() {
+                return Err("Missing Rescue Pack ZIP path.".into());
+            }
+            let zip_path = PathBuf::from(zip_str);
+            let vault = ctx.vault.clone();
+            let telem_path = ctx.telemetry_path.clone();
+            let custom_path = ctx.custom_path.clone();
+            let telem_ref = ctx.telemetry.clone();
+            let proxy = ctx.proxy.clone();
+            thread::spawn(move || {
+                let res = restore_rescue_pack(
+                    &zip_path,
+                    Some(&vault),
+                    Some(&telem_path),
+                    Some(&custom_path),
+                    None,
+                    |done, total, name| {
+                        let ev = json!({
+                            "type": "rescue_progress",
+                            "phase": "restore",
+                            "done": done,
+                            "total": total,
+                            "name": name,
+                        });
+                        let enc = serde_json::to_string(&ev).unwrap_or_default();
+                        let _ = proxy.send_event(UserEvent::EvalScript(format!(
+                            "window.__slotoneEvent && window.__slotoneEvent({enc});"
+                        )));
+                    },
+                );
+                let ev = match res {
+                    Ok(rep) => {
+                        if rep.telemetry_restored
+                            && let Ok(mut guard) = telem_ref.lock()
+                        {
+                            *guard = TelemetryStore::load(&telem_path);
+                        }
+                        json!({ "type": "rescue_restore_done", "ok": true, "report": rep })
+                    }
+                    Err(e) => {
+                        json!({ "type": "rescue_restore_done", "ok": false, "error": e.to_string() })
+                    }
+                };
+                let enc = serde_json::to_string(&ev).unwrap_or_default();
+                let _ = proxy.send_event(UserEvent::EvalScript(format!(
+                    "window.__slotoneEvent && window.__slotoneEvent({enc});"
+                )));
+            });
+            Ok(json!({ "started": true }))
         }
         other => Err(format!("Unknown action: {other}")),
     })();

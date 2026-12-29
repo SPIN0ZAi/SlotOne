@@ -72,6 +72,9 @@
             <span class="spin-dot"></span>
             <span id="art-status-text">Art…</span>
           </button>
+          <button id="btn-rescue-open" class="pill-btn rescue-pill" type="button" title="Formatting or moving to a new PC? One-click ZIP backup & restore!">
+            PC Rescue
+          </button>
           <button id="btn-fetch-art" class="icon-circle" type="button" title="Fetch Missing Cover Art" aria-label="Fetch Missing Cover Art">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="M21 15l-4.5-4.5L7 20"/></svg>
           </button>
@@ -227,6 +230,17 @@
             <p class="muted">Zero-daemon folder sync, SHA-256 integrity checks, and pin-aware pruning.</p>
           </div>
         </div>
+        <div class="rescue-hero">
+          <div class="rescue-hero-text">
+            <span class="hero-pill">PC Wipe Rescue</span>
+            <h2>Formatting Windows or moving to a new PC?</h2>
+            <p class="hero-desc">Pack <strong>every save, favorite, playtime log &amp; custom folder</strong> into one portable, SHA-256 verified ZIP64 archive — then restore every path automatically on a fresh install in <strong>one click</strong>, even if your Windows username changed.</p>
+          </div>
+          <div class="rescue-hero-actions">
+            <button id="btn-rescue-export-inline" class="btn-white" type="button">Backup Whole PC (.zip)</button>
+            <button id="btn-rescue-import-inline" class="btn-glass-sm" type="button">Restore on New PC…</button>
+          </div>
+        </div>
         <div class="health-grid">
           <div class="glass-card">
             <div class="health-icon coral">⇄</div>
@@ -268,6 +282,17 @@
           <div>
             <h1>Game Folders, Artwork &amp; Settings</h1>
             <p class="muted">Auto-detect installed executables from Steam, Epic, and your own folders. Add an optional SteamGridDB key for Switch/Wii U art.</p>
+          </div>
+        </div>
+        <div class="rescue-hero">
+          <div class="rescue-hero-text">
+            <span class="hero-pill">PC Wipe Rescue</span>
+            <h2>Formatting Windows or moving to a new PC?</h2>
+            <p class="hero-desc">Pack <strong>every save, favorite, playtime log &amp; custom folder</strong> into one portable, SHA-256 verified ZIP64 archive — then restore every path automatically on a fresh install in <strong>one click</strong>, even if your Windows username changed.</p>
+          </div>
+          <div class="rescue-hero-actions">
+            <button id="btn-rescue-export-inline" class="btn-white" type="button">Backup Whole PC (.zip)</button>
+            <button id="btn-rescue-import-inline" class="btn-glass-sm" type="button">Restore on New PC…</button>
           </div>
         </div>
         <div class="health-grid">
@@ -449,6 +474,52 @@
         <button class="btn-coral" type="submit">Add Game</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- PC Wipe Rescue / Fresh Windows Migration Modal -->
+  <dialog id="rescue-dialog" class="dialog rescue-dialog" aria-labelledby="rescue-dialog-title">
+    <div class="rescue-modal-head">
+      <div>
+        <span class="hero-pill">ONE-CLICK MIGRATION</span>
+        <h2 id="rescue-dialog-title">Wait — Formatting Your PC?</h2>
+      </div>
+      <button id="btn-rescue-close" class="drawer-close" style="position:static" type="button" aria-label="Close">✕</button>
+    </div>
+    <p class="muted" style="margin-top:0">We've got your back. Save <strong>every single game save, favorite ★, playtime history, and custom folder</strong> into one portable <code>.zip</code> you can drop on a USB drive — then restore every exact folder on fresh Windows with automatic username remapping.</p>
+
+    <div class="rescue-cards">
+      <div class="rescue-opt">
+        <h3>1 · Leaving This PC</h3>
+        <p class="muted">Packs all discovered saves with ZIP64 + Deflate compression and per-file SHA-256 hashes.</p>
+        <button id="btn-rescue-export" class="btn-coral" type="button">Create Rescue ZIP</button>
+      </div>
+      <div class="rescue-opt">
+        <h3>2 · Arriving on New PC</h3>
+        <p class="muted">Previews every destination folder first (creating missing paths &amp; safety backups automatically).</p>
+        <button id="btn-rescue-pick" class="btn-white" type="button">Pick Rescue ZIP…</button>
+      </div>
+    </div>
+
+    <div id="rescue-progress-box" class="rescue-progress hidden">
+      <div class="rescue-progress-top">
+        <strong id="rescue-progress-label">Preparing…</strong>
+        <span id="rescue-progress-pct">0%</span>
+      </div>
+      <div class="rescue-bar"><div id="rescue-bar-fill" class="rescue-bar-fill"></div></div>
+      <div id="rescue-progress-sub" class="muted" style="font-size:11.5px;margin-top:5px;">—</div>
+    </div>
+
+    <div id="rescue-preview-box" class="rescue-preview hidden">
+      <div class="rescue-summary" id="rescue-summary"></div>
+      <div class="rescue-preview-list" id="rescue-preview-list"></div>
+      <div class="dialog-actions">
+        <button id="btn-rescue-cancel-preview" class="btn-glass-sm" type="button">Cancel</button>
+        <button id="btn-rescue-confirm-restore" class="btn-coral" type="button">Restore Everything to This PC</button>
+      </div>
+    </div>
+
+    <div id="rescue-done-box" class="rescue-done hidden"></div>
+    <canvas id="confetti-canvas" class="confetti-canvas hidden" aria-hidden="true"></canvas>
   </dialog>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
