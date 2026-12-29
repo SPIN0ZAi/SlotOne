@@ -1,4 +1,5 @@
 mod artwork;
+mod telemetry;
 mod ui;
 
 use std::fs;

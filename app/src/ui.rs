@@ -19,6 +19,10 @@ use wry::WebViewBuilder;
 use wry::http::{Response, header};
 
 use crate::artwork::{AppSettings, ArtworkCache, ArtworkRequest};
+use crate::telemetry::{
+    ActiveSessions, StoreMetaCache, TelemetryStore, fetch_steam_store_metadata, franchise_key,
+    inspect_local_game_info, now_unix,
+};
 
 const INDEX_HTML: &str = include_str!("../static/index.html");
 const STYLES_CSS: &str = include_str!("../static/styles.css");
@@ -33,7 +37,12 @@ struct UiContext {
     vault: Vault,
     custom_path: PathBuf,
     settings_path: PathBuf,
+    telemetry_path: PathBuf,
+    store_meta_path: PathBuf,
     artwork: ArtworkCache,
+    telemetry: Arc<Mutex<TelemetryStore>>,
+    store_meta: Arc<Mutex<StoreMetaCache>>,
+    active_sessions: ActiveSessions,
     fetch_gen: Arc<AtomicU64>,
     launch_map: Arc<Mutex<HashMap<String, LaunchTarget>>>,
     proxy: EventLoopProxy<UserEvent>,
@@ -69,7 +78,12 @@ pub fn run_gui(vault_dir: PathBuf, custom_path: PathBuf) -> Result<(), String> {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
     let settings_path = data_root.join("settings.json");
+    let telemetry_path = data_root.join("telemetry.json");
+    let store_meta_path = data_root.join("covers").join("store_meta.json");
     let artwork = ArtworkCache::open(&data_root);
+    let telemetry = Arc::new(Mutex::new(TelemetryStore::load(&telemetry_path)));
+    let store_meta = Arc::new(Mutex::new(StoreMetaCache::load(&store_meta_path)));
+    let active_sessions: ActiveSessions = Arc::new(Mutex::new(HashMap::new()));
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
@@ -89,7 +103,12 @@ pub fn run_gui(vault_dir: PathBuf, custom_path: PathBuf) -> Result<(), String> {
         vault,
         custom_path,
         settings_path,
+        telemetry_path,
+        store_meta_path,
         artwork: artwork.clone(),
+        telemetry,
+        store_meta,
+        active_sessions,
         fetch_gen: Arc::new(AtomicU64::new(0)),
         launch_map: Arc::new(Mutex::new(HashMap::new())),
         proxy: proxy.clone(),
@@ -351,6 +370,22 @@ fn handle_ipc(raw: &str, ctx: &UiContext) -> Value {
                     pc_group_index.insert(mk, idx);
                 }
 
+                let (fav, total_played, last_played) = ctx
+                    .telemetry
+                    .lock()
+                    .ok()
+                    .and_then(|t| {
+                        t.games
+                            .get(&it.game_id)
+                            .map(|g| (g.favorite, g.total_seconds, g.last_played_unix))
+                    })
+                    .unwrap_or((false, 0, None));
+                let active_since = ctx
+                    .active_sessions
+                    .lock()
+                    .ok()
+                    .and_then(|m| m.get(&it.game_id).copied());
+
                 enriched.push(json!({
                     "gameId": it.game_id,
                     "gameName": display_name,
@@ -373,6 +408,11 @@ fn handle_ipc(raw: &str, ctx: &UiContext) -> Value {
                     "latestSnapshotUtc": snaps.first().map(|s| s.created_utc.clone()),
                     "note": it.note,
                     "hasSave": true,
+                    "favorite": fav,
+                    "totalPlayedSeconds": total_played,
+                    "lastPlayedUnix": last_played,
+                    "activeSinceUnix": active_since,
+                    "franchiseKey": franchise_key(&display_name),
                     "saveRoots": [root_entry],
                 }));
             }
@@ -435,6 +475,22 @@ fn handle_ipc(raw: &str, ctx: &UiContext) -> Value {
                     .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                     .map(|d| d.as_secs());
 
+                let (fav, total_played, last_played) = ctx
+                    .telemetry
+                    .lock()
+                    .ok()
+                    .and_then(|t| {
+                        t.games
+                            .get(&gid)
+                            .map(|g| (g.favorite, g.total_seconds, g.last_played_unix))
+                    })
+                    .unwrap_or((false, 0, None));
+                let active_since = ctx
+                    .active_sessions
+                    .lock()
+                    .ok()
+                    .and_then(|m| m.get(&gid).copied());
+
                 enriched.push(json!({
                     "gameId": gid,
                     "gameName": ig.title,
@@ -457,6 +513,11 @@ fn handle_ipc(raw: &str, ctx: &UiContext) -> Value {
                     "latestSnapshotUtc": null,
                     "note": "Installed game (no save folder linked yet)",
                     "hasSave": false,
+                    "favorite": fav,
+                    "totalPlayedSeconds": total_played,
+                    "lastPlayedUnix": last_played,
+                    "activeSinceUnix": active_since,
+                    "franchiseKey": franchise_key(&ig.title),
                     "saveRoots": [],
                 }));
             }
@@ -620,30 +681,199 @@ fn handle_ipc(raw: &str, ctx: &UiContext) -> Value {
             Ok(json!({ "started": true, "total": total }))
         }
         "launch_game" => {
-            let gid = msg.get("gameId").and_then(|v| v.as_str()).unwrap_or("");
+            let gid = msg
+                .get("gameId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             let target = ctx
                 .launch_map
                 .lock()
                 .ok()
-                .and_then(|m| m.get(gid).cloned())
+                .and_then(|m| m.get(&gid).cloned())
                 .ok_or_else(|| {
                     "No executable linked to this game yet. Click 'Link .exe' first.".to_string()
                 })?;
-            launch_game_target(&target)?;
-            Ok(json!({ "launched": true }))
+            let started = spawn_and_track_session(ctx, &gid, &target)?;
+            Ok(json!({ "launched": true, "startedUnix": started }))
         }
         "restore_and_play" => {
-            let gid = msg.get("gameId").and_then(|v| v.as_str()).unwrap_or("");
+            let gid = msg
+                .get("gameId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             let sid = msg.get("snapshotId").and_then(|v| v.as_str()).unwrap_or("");
             let rep =
-                restore_snapshot(&ctx.vault, gid, sid, None, true).map_err(|e| e.to_string())?;
-            let target = ctx.launch_map.lock().ok().and_then(|m| m.get(gid).cloned());
+                restore_snapshot(&ctx.vault, &gid, sid, None, true).map_err(|e| e.to_string())?;
+            let target = ctx
+                .launch_map
+                .lock()
+                .ok()
+                .and_then(|m| m.get(&gid).cloned());
             let mut launched = false;
+            let mut started_unix = None;
             if let Some(t) = target {
-                launch_game_target(&t)?;
+                started_unix = Some(spawn_and_track_session(ctx, &gid, &t)?);
                 launched = true;
             }
-            Ok(json!({ "report": rep, "launched": launched }))
+            Ok(json!({ "report": rep, "launched": launched, "startedUnix": started_unix }))
+        }
+        "end_session" => {
+            let gid = msg.get("gameId").and_then(|v| v.as_str()).unwrap_or("");
+            let started = ctx
+                .active_sessions
+                .lock()
+                .ok()
+                .and_then(|mut m| m.remove(gid));
+            if let Some(st) = started {
+                let ended = now_unix();
+                let mut t = ctx
+                    .telemetry
+                    .lock()
+                    .map_err(|_| "lock poisoned".to_string())?;
+                let session = t.record_session(gid, st, ended);
+                t.save(&ctx.telemetry_path)?;
+                let total = t.games.get(gid).map(|g| g.total_seconds).unwrap_or(0);
+                Ok(
+                    json!({ "recorded": true, "session": session, "totalSeconds": total, "lastPlayedUtc": format_unix_utc(ended) }),
+                )
+            } else {
+                Ok(json!({ "recorded": false }))
+            }
+        }
+        "toggle_favorite" => {
+            let gid = msg.get("gameId").and_then(|v| v.as_str()).unwrap_or("");
+            let mut t = ctx
+                .telemetry
+                .lock()
+                .map_err(|_| "lock poisoned".to_string())?;
+            let fav = t.toggle_favorite(gid);
+            t.save(&ctx.telemetry_path)?;
+            Ok(json!({ "favorite": fav }))
+        }
+        "game_details" => {
+            let gid = msg
+                .get("gameId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let title = msg
+                .get("gameName")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let ext_id = msg
+                .get("externalId")
+                .and_then(|v| v.as_str())
+                .map(String::from);
+            let save_path_str = msg
+                .get("path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+
+            let target = ctx
+                .launch_map
+                .lock()
+                .ok()
+                .and_then(|m| m.get(&gid).cloned());
+            let (exe_path, install_dir) = match &target {
+                Some(LaunchTarget::Executable(p)) => {
+                    (Some(p.clone()), p.parent().map(PathBuf::from))
+                }
+                _ => (None, None),
+            };
+            let (disk_size, version, installed_unix) = inspect_local_game_info(
+                install_dir.as_deref(),
+                exe_path.as_deref(),
+                Path::new(&save_path_str),
+            );
+
+            let telem = ctx
+                .telemetry
+                .lock()
+                .ok()
+                .and_then(|t| t.games.get(&gid).cloned())
+                .unwrap_or_default();
+            let active_since = ctx
+                .active_sessions
+                .lock()
+                .ok()
+                .and_then(|m| m.get(&gid).copied());
+
+            let cached_store = ctx
+                .store_meta
+                .lock()
+                .ok()
+                .and_then(|m| m.entries.get(&gid).cloned());
+
+            let resolved_appid = ext_id
+                .filter(|id| id.chars().all(|c| c.is_ascii_digit()))
+                .or_else(|| cached_store.as_ref().and_then(|s| s.app_id.clone()));
+
+            if cached_store.is_none()
+                && let Some(aid) = resolved_appid
+            {
+                let sm = ctx.store_meta.clone();
+                let sm_path = ctx.store_meta_path.clone();
+                let proxy = ctx.proxy.clone();
+                let gid_bg = gid.clone();
+                let title_bg = title.clone();
+                thread::spawn(move || {
+                    let meta = fetch_steam_store_metadata(&aid, &title_bg);
+                    if let Ok(mut guard) = sm.lock() {
+                        guard.entries.insert(gid_bg.clone(), meta.clone());
+                        guard.save(&sm_path);
+                    }
+                    let payload = json!({
+                        "type": "store_meta",
+                        "gameId": gid_bg,
+                        "store": meta,
+                    });
+                    let enc = serde_json::to_string(&payload).unwrap_or_default();
+                    let script = format!("window.__slotoneEvent && window.__slotoneEvent({enc});");
+                    let _ = proxy.send_event(UserEvent::EvalScript(script));
+                });
+            }
+
+            Ok(json!({
+                "diskSize": disk_size,
+                "version": version,
+                "installedUtc": installed_unix.map(format_unix_utc),
+                "telemetry": {
+                    "totalSeconds": telem.total_seconds,
+                    "lastPlayedUtc": telem.last_played_unix.map(format_unix_utc),
+                    "favorite": telem.favorite,
+                    "activeSinceUnix": active_since,
+                    "sessions": telem.sessions.iter().map(|s| json!({
+                        "startedUtc": format_unix_utc(s.started_unix),
+                        "endedUtc": format_unix_utc(s.ended_unix),
+                        "durationSeconds": s.duration_seconds,
+                    })).collect::<Vec<_>>(),
+                },
+                "store": cached_store,
+                "franchiseKey": franchise_key(&title),
+            }))
+        }
+        "open_url" => {
+            let url = msg.get("url").and_then(|v| v.as_str()).unwrap_or("");
+            let allowed = url.starts_with("https://store.steampowered.com/")
+                || url.starts_with("https://steamcommunity.com/")
+                || url.starts_with("https://www.pcgamingwiki.com/");
+            if !allowed {
+                return Err("Blocked non-allowlisted URL.".into());
+            }
+            let status = if cfg!(windows) {
+                std::process::Command::new("explorer").arg(url).spawn()
+            } else if cfg!(target_os = "macos") {
+                std::process::Command::new("open").arg(url).spawn()
+            } else {
+                std::process::Command::new("xdg-open").arg(url).spawn()
+            };
+            status
+                .map(|_| json!({ "opened": true }))
+                .map_err(|e| e.to_string())
         }
         "pick_exe" => {
             let picked = rfd::FileDialog::new()
@@ -874,6 +1104,65 @@ fn handle_ipc(raw: &str, ctx: &UiContext) -> Value {
     match result {
         Ok(data) => json!({ "id": req_id, "ok": true, "data": data }),
         Err(err) => json!({ "id": req_id, "ok": false, "error": err }),
+    }
+}
+
+fn spawn_and_track_session(
+    ctx: &UiContext,
+    gid: &str,
+    target: &LaunchTarget,
+) -> Result<u64, String> {
+    let started = now_unix();
+    if let Ok(mut active) = ctx.active_sessions.lock() {
+        active.insert(gid.to_string(), started);
+    }
+    match target {
+        LaunchTarget::Executable(exe) => {
+            if !exe.is_file() {
+                if let Ok(mut active) = ctx.active_sessions.lock() {
+                    active.remove(gid);
+                }
+                return Err(format!("Executable not found: {}", exe.display()));
+            }
+            let mut cmd = std::process::Command::new(exe);
+            if let Some(parent) = exe.parent() {
+                cmd.current_dir(parent);
+            }
+            let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+            let active_ref = ctx.active_sessions.clone();
+            let telem_ref = ctx.telemetry.clone();
+            let telem_path = ctx.telemetry_path.clone();
+            let proxy = ctx.proxy.clone();
+            let gid_bg = gid.to_string();
+            thread::spawn(move || {
+                let _ = child.wait();
+                let ended = now_unix();
+                if let Ok(mut a) = active_ref.lock() {
+                    a.remove(&gid_bg);
+                }
+                let total = if let Ok(mut t) = telem_ref.lock() {
+                    let _ = t.record_session(&gid_bg, started, ended);
+                    let _ = t.save(&telem_path);
+                    t.games.get(&gid_bg).map(|g| g.total_seconds).unwrap_or(0)
+                } else {
+                    0
+                };
+                let payload = json!({
+                    "type": "session_ended",
+                    "gameId": gid_bg,
+                    "totalSeconds": total,
+                    "lastPlayedUtc": format_unix_utc(ended),
+                });
+                let enc = serde_json::to_string(&payload).unwrap_or_default();
+                let script = format!("window.__slotoneEvent && window.__slotoneEvent({enc});");
+                let _ = proxy.send_event(UserEvent::EvalScript(script));
+            });
+            Ok(started)
+        }
+        LaunchTarget::SteamAppId(_) => {
+            launch_game_target(target)?;
+            Ok(started)
+        }
     }
 }
 
