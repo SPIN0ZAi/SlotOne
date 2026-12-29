@@ -65,6 +65,14 @@ Traditional save backup tools overwrite full folders, silently break on missing 
 
 ---
 
+## Formatting Your PC? One-Click PC Wipe Rescue
+
+Reinstalling Windows or switching laptops? Click **`PC Rescue`** in the top bar (or inside **Sync & Health**) to:
+1. **Export everything** into one portable, ZIP64 + Deflate `.zip` archive (`SlotOne-PC-Rescue-YYYY-MM-DD.zip`) containing every discovered save folder, your **Favorites (`★`)**, playtime/session history (`telemetry.json`), custom folders (`custom_games.json`), and per-file **SHA-256** checksums.
+2. **Restore on a fresh PC** with **one click** — SlotOne previews every destination, **automatically remaps paths across different Windows usernames** (`{winSavedGames}`, `{winDocuments}`, `{winAppData}`, `{winLocalAppData}`), creates every missing directory, takes pre-restore safety backups if files already exist, blocks Zip-Slip path traversal, and verifies every SHA-256 checksum.
+
+---
+
 ## Features at a Glance
 
 ### Unified Save Discovery (100% Clean-Room)
@@ -182,6 +190,9 @@ slotone sync "D:\Synced\SlotOneVault"
 slotone add-custom "My Game" custom "C:\Path\To\Saves"
 slotone import-manifest path\to\manifest.yaml --os windows
 slotone export-custom my_custom_games.json
+slotone export-pc "E:\SlotOne-PC-Rescue.zip"
+slotone import-pc "E:\SlotOne-PC-Rescue.zip" --dry-run
+slotone import-pc "E:\SlotOne-PC-Rescue.zip"
 ```
 
 ---

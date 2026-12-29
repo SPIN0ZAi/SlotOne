@@ -315,3 +315,154 @@ The Wind Waker HD</longname_en><shortname_en type="string">The Wind Waker HD</sh
     assert_eq!(cemu_items.len(), 1);
     assert_eq!(cemu_items[0].game_name, "The Wind Waker HD");
 }
+
+/// Verifies PC Wipe Rescue: portable path templating across different Windows usernames,
+/// ZIP64 export/inspect/restore round-trip, SHA-256 integrity, and Zip-Slip blocking.
+#[test]
+fn rescue_pack_portability_roundtrip_and_zip_slip_guard() {
+    use slotone_core::{
+        DiscoveredSave, expand_portable_template, export_rescue_pack, inspect_rescue_pack,
+        restore_rescue_pack, to_portable_template,
+    };
+    use std::collections::HashMap;
+
+    // 1. Cross-username portable template remapping
+    let mut old_vars = HashMap::new();
+    old_vars.insert("home".into(), r"C:\Users\OldUser".into());
+    old_vars.insert(
+        "winSavedGames".into(),
+        r"C:\Users\OldUser\Saved Games".into(),
+    );
+    let tpl = to_portable_template(
+        std::path::Path::new(r"C:\Users\OldUser\Saved Games\Cyberpunk 2077\slot0"),
+        &old_vars,
+    );
+    assert_eq!(tpl, "{winSavedGames}/Cyberpunk 2077/slot0");
+
+    let mut new_vars = HashMap::new();
+    new_vars.insert("home".into(), r"C:\Users\FreshWin".into());
+    new_vars.insert(
+        "winSavedGames".into(),
+        r"C:\Users\FreshWin\Saved Games".into(),
+    );
+    let expanded = expand_portable_template(&tpl, "fallback", &new_vars);
+    assert!(expanded.to_string_lossy().contains("FreshWin"));
+    assert!(expanded.to_string_lossy().contains("Cyberpunk 2077"));
+
+    // 2. Full export -> dry-run preview -> restore round-trip with SHA-256 + telemetry
+    let tmp = tempdir().unwrap();
+    let save_dir = tmp.path().join("old_pc/GodOfWar");
+    fs::create_dir_all(save_dir.join("slot1")).unwrap();
+    fs::write(save_dir.join("slot1/save.dat"), b"kratos-progress-42").unwrap();
+    let telem_src = tmp.path().join("telemetry.json");
+    fs::write(&telem_src, r#"{"games":{"god-of-war":{"favorite":true}}}"#).unwrap();
+
+    let save_entry = DiscoveredSave {
+        game_id: "saved-god-of-war".into(),
+        game_name: "God of War".into(),
+        source_kind: "saved-games".into(),
+        source_app: "Saved Games".into(),
+        external_id: None,
+        path: save_dir.clone(),
+        exists: true,
+        file_count: 1,
+        total_bytes: 18,
+        last_modified_unix: Some(1_700_000_000),
+        playtime: None,
+        cover_url: None,
+        cover_local_path: None,
+        note: None,
+    };
+
+    let zip_path = tmp.path().join("SlotOne-PC-Rescue.zip");
+    let exp = export_rescue_pack(
+        &[save_entry],
+        &zip_path,
+        Some(&telem_src),
+        None,
+        |_, _, _| {},
+    )
+    .unwrap();
+    assert_eq!(exp.games_packed, 1);
+    assert_eq!(exp.files_packed, 1);
+
+    let preview = inspect_rescue_pack(&zip_path).unwrap();
+    assert_eq!(preview.total_games, 1);
+    assert!(preview.has_telemetry);
+
+    let restore_root = tmp.path().join("new_pc");
+    let telem_dest = tmp.path().join("new_telemetry.json");
+    let rep = restore_rescue_pack(
+        &zip_path,
+        None,
+        Some(&telem_dest),
+        None,
+        Some(&restore_root),
+        |_, _, _| {},
+    )
+    .unwrap();
+    assert_eq!(rep.games_restored, 1);
+    assert_eq!(rep.files_restored, 1);
+    assert!(rep.checksum_errors.is_empty());
+    assert!(rep.telemetry_restored);
+    assert_eq!(
+        fs::read(restore_root.join("saved-god-of-war/slot1/save.dat")).unwrap(),
+        b"kratos-progress-42"
+    );
+    assert!(
+        fs::read_to_string(&telem_dest)
+            .unwrap()
+            .contains("favorite")
+    );
+
+    // 3. Zip-Slip traversal guard: evil relative path must be skipped, never written outside target
+    let evil_zip = tmp.path().join("evil.zip");
+    {
+        let mut zw = zip::ZipWriter::new(fs::File::create(&evil_zip).unwrap());
+        let opts = zip::write::SimpleFileOptions::default();
+        zw.start_file("saves/g/evil.txt", opts).unwrap();
+        std::io::Write::write_all(&mut zw, b"boom").unwrap();
+        let bad_manifest = serde_json::json!({
+            "format_version": 1,
+            "created_utc": "2026-12-29T00:00:00Z",
+            "source_host": "OLD",
+            "source_user": "old",
+            "total_games": 1,
+            "total_files": 1,
+            "total_raw_bytes": 4,
+            "has_telemetry": false,
+            "has_custom_games": false,
+            "games": [{
+                "game_id": "g",
+                "game_name": "Evil",
+                "source_kind": "custom",
+                "source_app": "Custom",
+                "is_file": false,
+                "original_path": "C:\\x",
+                "portable_template": "C:/x",
+                "files": [{
+                    "archive_path": "saves/g/evil.txt",
+                    "rel_path": "../../escape.txt",
+                    "size_bytes": 4,
+                    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+                }]
+            }]
+        });
+        zw.start_file("slotone_rescue_manifest.json", opts).unwrap();
+        std::io::Write::write_all(&mut zw, bad_manifest.to_string().as_bytes()).unwrap();
+        zw.finish().unwrap();
+    }
+    let evil_target = tmp.path().join("safe_dest");
+    let evil_rep = restore_rescue_pack(
+        &evil_zip,
+        None,
+        None,
+        None,
+        Some(&evil_target),
+        |_, _, _| {},
+    )
+    .unwrap();
+    assert_eq!(evil_rep.files_restored, 0);
+    assert_eq!(evil_rep.skipped_entries.len(), 1);
+    assert!(!tmp.path().join("escape.txt").exists());
+}
