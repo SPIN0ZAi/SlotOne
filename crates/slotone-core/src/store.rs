@@ -1,0 +1,524 @@
+#![forbid(unsafe_code)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::error::{Result, SlotOneError, io_err};
+use crate::path_safety::{format_unix_utc, now_unix_secs};
+
+pub const VAULT_VERSION: u32 = 1;
+pub const ZSTD_LEVEL: i32 = 3;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FileEntry {
+    /// POSIX-normalized relative path inside the game's save root.
+    pub rel_path: String,
+    /// Uncompressed file size in bytes.
+    pub size: u64,
+    /// Lowercase SHA-256 hex digest of uncompressed content.
+    pub sha256: String,
+    /// Original file modification time (unix seconds), when available.
+    pub mtime_unix: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SnapshotMeta {
+    pub id: String,
+    pub game_id: String,
+    pub game_name: String,
+    pub source_kind: String,
+    pub source_root: String,
+    pub created_unix: u64,
+    pub created_utc: String,
+    pub device: String,
+    pub note: Option<String>,
+    pub pinned: bool,
+    pub parent_snapshot_id: Option<String>,
+    pub file_count: usize,
+    pub total_bytes: u64,
+    pub stored_blob_bytes: u64,
+    pub files: Vec<FileEntry>,
+    /// Deterministic SHA-256 hash over `(rel_path, size, sha256)` sorted lexicographically.
+    pub tree_hash: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VaultConfig {
+    pub version: u32,
+    pub created_utc: String,
+    pub default_retention_keep: usize,
+    pub custom_manifest_urls: Vec<String>,
+}
+
+impl Default for VaultConfig {
+    fn default() -> Self {
+        Self {
+            version: VAULT_VERSION,
+            created_utc: format_unix_utc(now_unix_secs()),
+            default_retention_keep: 10,
+            custom_manifest_urls: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VerifyReport {
+    pub snapshots_checked: usize,
+    pub blobs_checked: usize,
+    pub missing_blobs: Vec<String>,
+    pub corrupt_blobs: Vec<String>,
+    pub ok: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CleanReport {
+    pub snapshots_pruned: usize,
+    pub blobs_removed: usize,
+    pub bytes_reclaimed: u64,
+}
+
+/// Content-addressed, Zstd-compressed snapshot vault ("Git for saves").
+///
+/// Layout:
+/// ```text
+/// <vault_root>/
+///   vault.json
+///   blobs/<2-char-prefix>/<sha256>.zst
+///   snapshots/<game_id>/<snapshot_id>.json
+/// ```
+///
+/// Addresses Ludusavi #317 (solid/compressed dedup storage), #253 & #269 (safe retention/GC).
+#[derive(Debug, Clone)]
+pub struct Vault {
+    root: PathBuf,
+}
+
+impl Vault {
+    pub fn open(root: impl Into<PathBuf>) -> Result<Self> {
+        let root = root.into();
+        let blobs = root.join("blobs");
+        let snaps = root.join("snapshots");
+        fs::create_dir_all(&blobs).map_err(|e| io_err(&blobs, e))?;
+        fs::create_dir_all(&snaps).map_err(|e| io_err(&snaps, e))?;
+
+        let cfg_path = root.join("vault.json");
+        if !cfg_path.exists() {
+            let cfg = VaultConfig::default();
+            atomic_write_json(&cfg_path, &cfg)?;
+        }
+        Ok(Self { root })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn blobs_dir(&self) -> PathBuf {
+        self.root.join("blobs")
+    }
+
+    pub fn snapshots_dir(&self) -> PathBuf {
+        self.root.join("snapshots")
+    }
+
+    pub fn game_snapshots_dir(&self, game_id: &str) -> PathBuf {
+        self.snapshots_dir().join(game_id)
+    }
+
+    pub fn blob_path(&self, sha256_hex: &str) -> PathBuf {
+        let prefix = sha256_hex.get(0..2).unwrap_or("00");
+        self.blobs_dir()
+            .join(prefix)
+            .join(format!("{sha256_hex}.zst"))
+    }
+
+    /// Store raw bytes as a deduplicated Zstd blob if not already present.
+    /// Returns `(sha256_hex, raw_size, compressed_blob_size)`.
+    pub fn put_file(&self, src: &Path) -> Result<(String, u64, u64)> {
+        let (sha, raw_size) = sha256_file(src)?;
+        let blob_path = self.blob_path(&sha);
+        if blob_path.exists() {
+            let existing_len = fs::metadata(&blob_path)
+                .map_err(|e| io_err(&blob_path, e))?
+                .len();
+            return Ok((sha, raw_size, existing_len));
+        }
+
+        if let Some(parent) = blob_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
+        }
+
+        let tmp = blob_path.with_extension("zst.tmp");
+        {
+            let mut input = File::open(src).map_err(|e| io_err(src, e))?;
+            let out_file = File::create(&tmp).map_err(|e| io_err(&tmp, e))?;
+            let mut encoder =
+                zstd::Encoder::new(out_file, ZSTD_LEVEL).map_err(|e| io_err(&tmp, e))?;
+            std::io::copy(&mut input, &mut encoder).map_err(|e| io_err(&tmp, e))?;
+            let mut inner = encoder.finish().map_err(|e| io_err(&tmp, e))?;
+            inner.flush().map_err(|e| io_err(&tmp, e))?;
+        }
+        fs::rename(&tmp, &blob_path).map_err(|e| io_err(&blob_path, e))?;
+        let compressed_len = fs::metadata(&blob_path)
+            .map_err(|e| io_err(&blob_path, e))?
+            .len();
+        Ok((sha, raw_size, compressed_len))
+    }
+
+    /// Decompress a blob directly to `dest` via atomic temp-file + rename, verifying SHA-256.
+    pub fn read_blob_to_file(&self, sha256_hex: &str, dest: &Path) -> Result<()> {
+        let blob_path = self.blob_path(sha256_hex);
+        if !blob_path.exists() {
+            return Err(SlotOneError::CorruptVault(format!(
+                "missing blob {sha256_hex}"
+            )));
+        }
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
+        }
+        let tmp = dest.with_file_name(format!(
+            ".{}.slotone.tmp",
+            dest.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "save".to_string())
+        ));
+        let blob_file = File::open(&blob_path).map_err(|e| io_err(&blob_path, e))?;
+        let mut decoder = zstd::Decoder::new(blob_file).map_err(|e| io_err(&blob_path, e))?;
+        let mut out = File::create(&tmp).map_err(|e| io_err(&tmp, e))?;
+        let mut hasher = Sha256::new();
+        let mut buf = [0u8; 65_536];
+        loop {
+            let n = decoder.read(&mut buf).map_err(|e| io_err(&blob_path, e))?;
+            if n == 0 {
+                break;
+            }
+            out.write_all(&buf[..n]).map_err(|e| io_err(&tmp, e))?;
+            hasher.update(&buf[..n]);
+        }
+        out.flush().map_err(|e| io_err(&tmp, e))?;
+        drop(out);
+
+        let actual = to_hex(&hasher.finalize());
+        if actual != sha256_hex {
+            let _ = fs::remove_file(&tmp);
+            return Err(SlotOneError::CorruptVault(format!(
+                "blob hash mismatch: expected {sha256_hex}, got {actual}"
+            )));
+        }
+        fs::rename(&tmp, dest).map_err(|e| io_err(dest, e))?;
+        Ok(())
+    }
+
+    pub fn write_snapshot(&self, meta: &SnapshotMeta) -> Result<PathBuf> {
+        let dir = self.game_snapshots_dir(&meta.game_id);
+        fs::create_dir_all(&dir).map_err(|e| io_err(&dir, e))?;
+        let path = dir.join(format!("{}.json", meta.id));
+        atomic_write_json(&path, meta)?;
+        Ok(path)
+    }
+
+    pub fn list_game_ids(&self) -> Result<Vec<String>> {
+        let mut ids = Vec::new();
+        let dir = self.snapshots_dir();
+        if !dir.exists() {
+            return Ok(ids);
+        }
+        for entry in fs::read_dir(&dir).map_err(|e| io_err(&dir, e))? {
+            let entry = entry.map_err(|e| io_err(&dir, e))?;
+            if entry
+                .file_type()
+                .map_err(|e| io_err(entry.path(), e))?
+                .is_dir()
+            {
+                ids.push(entry.file_name().to_string_lossy().into_owned());
+            }
+        }
+        ids.sort();
+        Ok(ids)
+    }
+
+    /// List snapshots for a game, newest first.
+    pub fn list_snapshots(&self, game_id: &str) -> Result<Vec<SnapshotMeta>> {
+        let dir = self.game_snapshots_dir(game_id);
+        if !dir.exists() {
+            return Ok(Vec::new());
+        }
+        let mut snaps = Vec::new();
+        for entry in fs::read_dir(&dir).map_err(|e| io_err(&dir, e))? {
+            let entry = entry.map_err(|e| io_err(&dir, e))?;
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("json") {
+                let raw = fs::read_to_string(&path).map_err(|e| io_err(&path, e))?;
+                let meta: SnapshotMeta = serde_json::from_str(&raw)?;
+                snaps.push(meta);
+            }
+        }
+        snaps.sort_by(|a, b| {
+            b.created_unix
+                .cmp(&a.created_unix)
+                .then_with(|| b.id.cmp(&a.id))
+        });
+        Ok(snaps)
+    }
+
+    pub fn load_snapshot(&self, game_id: &str, snapshot_id: &str) -> Result<SnapshotMeta> {
+        let path = self
+            .game_snapshots_dir(game_id)
+            .join(format!("{snapshot_id}.json"));
+        if !path.exists() {
+            return Err(SlotOneError::SnapshotNotFound(format!(
+                "{game_id}/{snapshot_id}"
+            )));
+        }
+        let raw = fs::read_to_string(&path).map_err(|e| io_err(&path, e))?;
+        Ok(serde_json::from_str(&raw)?)
+    }
+
+    pub fn toggle_pin(
+        &self,
+        game_id: &str,
+        snapshot_id: &str,
+        pinned: bool,
+    ) -> Result<SnapshotMeta> {
+        let mut meta = self.load_snapshot(game_id, snapshot_id)?;
+        meta.pinned = pinned;
+        self.write_snapshot(&meta)?;
+        Ok(meta)
+    }
+
+    pub fn set_note(
+        &self,
+        game_id: &str,
+        snapshot_id: &str,
+        note: Option<String>,
+    ) -> Result<SnapshotMeta> {
+        let mut meta = self.load_snapshot(game_id, snapshot_id)?;
+        meta.note = note.filter(|s| !s.trim().is_empty());
+        self.write_snapshot(&meta)?;
+        Ok(meta)
+    }
+
+    /// Deep integrity check: verifies every snapshot's referenced blobs exist and decompress
+    /// to their recorded SHA-256 hash.
+    pub fn verify(&self) -> Result<VerifyReport> {
+        let mut needed: BTreeSet<String> = BTreeSet::new();
+        let mut snapshots_checked = 0usize;
+        for gid in self.list_game_ids()? {
+            for snap in self.list_snapshots(&gid)? {
+                snapshots_checked += 1;
+                for f in snap.files {
+                    needed.insert(f.sha256);
+                }
+            }
+        }
+
+        let mut missing_blobs = Vec::new();
+        let mut corrupt_blobs = Vec::new();
+        for sha in &needed {
+            let p = self.blob_path(sha);
+            if !p.exists() {
+                missing_blobs.push(sha.clone());
+                continue;
+            }
+            let file = File::open(&p).map_err(|e| io_err(&p, e))?;
+            let Ok(mut decoder) = zstd::Decoder::new(file) else {
+                corrupt_blobs.push(sha.clone());
+                continue;
+            };
+            let mut hasher = Sha256::new();
+            let mut buf = [0u8; 65_536];
+            let mut read_ok = true;
+            loop {
+                match decoder.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => hasher.update(&buf[..n]),
+                    Err(_) => {
+                        read_ok = false;
+                        break;
+                    }
+                }
+            }
+            if !read_ok || to_hex(&hasher.finalize()) != *sha {
+                corrupt_blobs.push(sha.clone());
+            }
+        }
+
+        let ok = missing_blobs.is_empty() && corrupt_blobs.is_empty();
+        Ok(VerifyReport {
+            snapshots_checked,
+            blobs_checked: needed.len(),
+            missing_blobs,
+            corrupt_blobs,
+            ok,
+        })
+    }
+
+    /// Safely prune unpinned snapshots older than the newest `keep_last` per game, then
+    /// garbage-collect unreferenced blobs. Never deletes pinned snapshots or the latest snapshot.
+    ///
+    /// Directly addresses Ludusavi #253 (safe cleanup ordering) & #269 (cleanup utility).
+    pub fn clean(&self, keep_last: usize) -> Result<CleanReport> {
+        let effective_keep = keep_last.max(1);
+        let mut snapshots_pruned = 0usize;
+        let mut live_blobs: BTreeSet<String> = BTreeSet::new();
+
+        for gid in self.list_game_ids()? {
+            let snaps = self.list_snapshots(&gid)?;
+            for (idx, snap) in snaps.iter().enumerate() {
+                if idx < effective_keep || snap.pinned {
+                    for f in &snap.files {
+                        live_blobs.insert(f.sha256.clone());
+                    }
+                } else {
+                    let path = self
+                        .game_snapshots_dir(&gid)
+                        .join(format!("{}.json", snap.id));
+                    if path.exists() {
+                        fs::remove_file(&path).map_err(|e| io_err(&path, e))?;
+                        snapshots_pruned += 1;
+                    }
+                }
+            }
+        }
+
+        let mut blobs_removed = 0usize;
+        let mut bytes_reclaimed = 0u64;
+        let blobs_root = self.blobs_dir();
+        if blobs_root.exists() {
+            for prefix_entry in fs::read_dir(&blobs_root).map_err(|e| io_err(&blobs_root, e))? {
+                let prefix_entry = prefix_entry.map_err(|e| io_err(&blobs_root, e))?;
+                let prefix_path = prefix_entry.path();
+                if !prefix_path.is_dir() {
+                    continue;
+                }
+                for blob_entry in fs::read_dir(&prefix_path).map_err(|e| io_err(&prefix_path, e))? {
+                    let blob_entry = blob_entry.map_err(|e| io_err(&prefix_path, e))?;
+                    let bp = blob_entry.path();
+                    if bp.extension().and_then(|e| e.to_str()) != Some("zst") {
+                        continue;
+                    }
+                    let stem = bp
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    if !live_blobs.contains(&stem) {
+                        let len = fs::metadata(&bp).map(|m| m.len()).unwrap_or(0);
+                        fs::remove_file(&bp).map_err(|e| io_err(&bp, e))?;
+                        blobs_removed += 1;
+                        bytes_reclaimed += len;
+                    }
+                }
+            }
+        }
+
+        Ok(CleanReport {
+            snapshots_pruned,
+            blobs_removed,
+            bytes_reclaimed,
+        })
+    }
+
+    pub fn load_config(&self) -> Result<VaultConfig> {
+        let p = self.root.join("vault.json");
+        let raw = fs::read_to_string(&p).map_err(|e| io_err(&p, e))?;
+        Ok(serde_json::from_str(&raw)?)
+    }
+
+    pub fn save_config(&self, cfg: &VaultConfig) -> Result<()> {
+        atomic_write_json(&self.root.join("vault.json"), cfg)
+    }
+
+    pub fn total_blob_storage_bytes(&self) -> u64 {
+        let mut sum = 0u64;
+        if let Ok(prefixes) = fs::read_dir(self.blobs_dir()) {
+            for p in prefixes.flatten() {
+                if let Ok(files) = fs::read_dir(p.path()) {
+                    for f in files.flatten() {
+                        if f.path().extension().and_then(|e| e.to_str()) == Some("zst") {
+                            sum += f.metadata().map(|m| m.len()).unwrap_or(0);
+                        }
+                    }
+                }
+            }
+        }
+        sum
+    }
+
+    /// Return deduplicated map of `sha256 -> blob_path` across all blobs on disk.
+    pub fn blob_index(&self) -> BTreeMap<String, PathBuf> {
+        let mut map = BTreeMap::new();
+        if let Ok(prefixes) = fs::read_dir(self.blobs_dir()) {
+            for p in prefixes.flatten() {
+                if let Ok(files) = fs::read_dir(p.path()) {
+                    for f in files.flatten() {
+                        let path = f.path();
+                        if path.extension().and_then(|e| e.to_str()) == Some("zst")
+                            && let Some(stem) = path.file_stem()
+                        {
+                            map.insert(stem.to_string_lossy().into_owned(), path);
+                        }
+                    }
+                }
+            }
+        }
+        map
+    }
+}
+
+pub fn sha256_file(path: &Path) -> Result<(String, u64)> {
+    let mut file = File::open(path).map_err(|e| io_err(path, e))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 65_536];
+    let mut size = 0u64;
+    loop {
+        let n = file.read(&mut buf).map_err(|e| io_err(path, e))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        size += n as u64;
+    }
+    Ok((to_hex(&hasher.finalize()), size))
+}
+
+pub fn compute_tree_hash(files: &[FileEntry]) -> String {
+    let mut sorted: Vec<&FileEntry> = files.iter().collect();
+    sorted.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    let mut hasher = Sha256::new();
+    for f in sorted {
+        hasher.update(f.rel_path.as_bytes());
+        hasher.update([0u8]);
+        hasher.update(f.size.to_le_bytes());
+        hasher.update(f.sha256.as_bytes());
+        hasher.update(*b"\n");
+    }
+    to_hex(&hasher.finalize())
+}
+
+pub fn to_hex(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut s, "{b:02x}");
+    }
+    s
+}
+
+pub fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let data = serde_json::to_vec_pretty(value)?;
+    let mut f = File::create(&tmp).map_err(|e| io_err(&tmp, e))?;
+    f.write_all(&data).map_err(|e| io_err(&tmp, e))?;
+    f.flush().map_err(|e| io_err(&tmp, e))?;
+    drop(f);
+    fs::rename(&tmp, path).map_err(|e| io_err(path, e))?;
+    Ok(())
+}

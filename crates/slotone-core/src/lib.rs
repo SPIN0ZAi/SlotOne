@@ -1,0 +1,24 @@
+#![forbid(unsafe_code)]
+
+pub mod discovery;
+pub mod error;
+pub mod launcher;
+pub mod manifest;
+pub mod path_safety;
+pub mod snapshot;
+pub mod store;
+pub mod sync;
+
+pub use discovery::{DiscoveredSave, humanize_game_title, make_custom_game, scan_all};
+pub use error::{Result, SlotOneError};
+pub use launcher::{
+    InstalledGame, LaunchTarget, clean_installed_game_title, discover_installed_games,
+    launch_game_target, link_save_to_game, normalize_match_key,
+};
+pub use manifest::{CustomGamesFile, DriftWarning, GameDefinition, parse_ludusavi_manifest_yaml};
+pub use path_safety::{format_bytes, format_unix_utc, normalize_rel_path, safe_join, slugify_id};
+pub use snapshot::{
+    RestoreReport, SnapshotDiff, create_snapshot, diff_snapshots, restore_snapshot,
+};
+pub use store::{CleanReport, FileEntry, SnapshotMeta, Vault, VaultConfig, VerifyReport};
+pub use sync::{SyncConflict, SyncReport, sync_vaults};

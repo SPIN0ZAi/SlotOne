@@ -1,0 +1,13 @@
+target/
+**/target/
+*.tmp
+*.slotone.tmp
+*.log
+slotone_data/
+covers/
+vault/
+settings.json
+custom_games.json
+telemetry.json
+.DS_Store
+Thumbs.db

@@ -1,0 +1,434 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SlotOne — Save Library &amp; Game Hub</title>
+  <style>/*__SLOTONE_CSS__*/</style>
+</head>
+<body>
+  <div class="ambient" aria-hidden="true"></div>
+
+  <div class="app-frame" id="app-frame">
+    <!-- Left Labeled HCI Sidebar (collapsible to icon rail) -->
+    <aside class="rail-left" id="rail-left" aria-label="Primary navigation">
+      <div class="rail-brand-row">
+        <button class="brand-logo" id="logo-home" type="button" title="SlotOne Home" aria-label="SlotOne Home">
+          <svg viewBox="0 0 36 36" width="26" height="26" fill="none" aria-hidden="true">
+            <path d="M9 8h8l10 20h-8L9 8z" fill="#fff"/>
+            <path d="M9 21l4.8 7H9v-7z" fill="#ff7f83"/>
+            <path d="M27 15l-4.8-7H27v7z" fill="#ffd9c4"/>
+          </svg>
+          <span class="rail-label brand-word">SlotOne</span>
+        </button>
+        <button id="btn-toggle-sidebar" class="collapse-btn" type="button" title="Collapse / Expand Sidebar" aria-label="Toggle sidebar">«</button>
+      </div>
+
+      <nav class="rail-nav" aria-label="Main sections">
+        <button class="rail-btn active" data-view="home" type="button" title="Home Dashboard">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6h-5v6H4a1 1 0 0 1-1-1v-9.5z"/></svg>
+          <span class="rail-label">Home</span>
+        </button>
+        <button class="rail-btn" data-view="library" type="button" title="Full Game Library">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="14" rx="3"/><path d="M7 10h4M9 8v4M15.5 10h.01M17.5 12h.01"/></svg>
+          <span class="rail-label">Library</span>
+          <span class="rail-count" id="rail-count-lib">0</span>
+        </button>
+        <button class="rail-btn" data-view="backed" type="button" title="Backed Up Saves">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 7v5l3 2"/><circle cx="12" cy="12" r="9"/></svg>
+          <span class="rail-label">Backups</span>
+          <span class="rail-count ok hidden" id="rail-count-backed">0</span>
+        </button>
+        <button class="rail-btn" data-view="health" type="button" title="Sync & Vault Health">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 3l7 4v5c0 5-3.5 8-7 9-3.5-1-7-4-7-9V7l7-4z"/></svg>
+          <span class="rail-label">Sync &amp; Health</span>
+        </button>
+        <button class="rail-btn" data-view="settings" type="button" title="Artwork, Game Folders & Settings">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span class="rail-label">Settings</span>
+        </button>
+      </nav>
+
+      <div class="rail-bottom">
+        <button id="btn-add-custom" class="rail-fab" type="button" title="Add Custom Save Folder">
+          <span class="fab-plus">+</span>
+          <span class="rail-label">Add Save</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Center Workspace -->
+    <div class="center-col">
+      <header class="topbar" role="banner">
+        <div class="greeting" id="greeting-text">Good evening, <strong>Player</strong></div>
+
+        <div class="search-pill">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+          <input id="search-input" type="search" placeholder="Search games, IDs, or folders… (Ctrl+K)" aria-label="Search games" />
+        </div>
+
+        <div class="topbar-actions">
+          <button id="art-status-pill" class="pill-btn art-pill hidden" type="button" title="Artwork cache progress">
+            <span class="spin-dot"></span>
+            <span id="art-status-text">Art…</span>
+          </button>
+          <button id="btn-fetch-art" class="icon-circle" type="button" title="Fetch Missing Cover Art" aria-label="Fetch Missing Cover Art">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="M21 15l-4.5-4.5L7 20"/></svg>
+          </button>
+          <button id="btn-scan" class="icon-circle" type="button" title="Rescan Drives, Games & Emulators" aria-label="Rescan">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+          </button>
+          <button id="btn-theme" class="icon-circle" type="button" title="Toggle Dark / Rose-Light Theme" aria-label="Toggle theme">◐</button>
+        </div>
+      </header>
+
+      <!-- HOME BENTO VIEW -->
+      <main id="view-home-panel" class="view-pane">
+        <div class="bento-top">
+          <!-- Auto-Sliding Featured Hero Card -->
+          <section class="hero-card" id="hero-card" aria-label="Featured game saves">
+            <div class="hero-art" id="hero-art"></div>
+            <div class="hero-mask" aria-hidden="true"></div>
+            <button id="hero-prev" class="hero-arrow prev" type="button" aria-label="Previous featured game">‹</button>
+            <button id="hero-next" class="hero-arrow next" type="button" aria-label="Next featured game">›</button>
+            <div class="hero-content" id="hero-content">
+              <div class="hero-badges">
+                <span class="hero-pill" id="hero-status-pill">Recent</span>
+                <span class="hero-plat-icon" id="hero-plat-pill">Steam</span>
+                <span class="hero-plat-icon ok-badge hidden" id="hero-play-badge">Ready to Play</span>
+              </div>
+              <h1 id="hero-title">SlotOne Library</h1>
+              <p id="hero-desc" class="hero-desc">Scanning your PC, Steam libraries, and emulators…</p>
+              <div class="hero-footer">
+                <div class="hero-avatars" id="hero-mini-stack" aria-hidden="true"></div>
+                <button id="hero-cta-play" class="btn-coral hidden" type="button">▶ Play</button>
+                <button id="hero-cta-snap" class="btn-white" type="button">Snapshot Now</button>
+                <button id="hero-cta-open" class="btn-glass-sm" type="button">Saves &amp; Details</button>
+              </div>
+            </div>
+            <div class="hero-dots" id="hero-dots" role="tablist" aria-label="Featured games"></div>
+          </section>
+
+          <!-- Top-Right Quick Jump Stack -->
+          <section class="quick-stack" id="quick-stack" aria-label="Recent games"></section>
+        </div>
+
+        <div class="bento-bottom">
+          <div class="bento-left-stack">
+            <section class="showcase-section">
+              <div class="sec-head">
+                <h2>Your Saves</h2>
+                <button id="btn-see-more" class="link-btn" type="button">See All Games →</button>
+              </div>
+              <div class="showcase-wrap">
+                <div id="showcase-row" class="showcase-row"></div>
+                <button id="btn-showcase-next" class="carousel-next" type="button" aria-label="Next games">›</button>
+              </div>
+            </section>
+
+            <section class="activity-section">
+              <div class="sec-head">
+                <h2 id="activity-heading">Latest Snapshot</h2>
+                <button id="btn-activity-all" class="link-btn" type="button">View History</button>
+              </div>
+              <div class="activity-card" id="activity-card">
+                <svg class="activity-wave" viewBox="0 0 600 120" preserveAspectRatio="none" aria-hidden="true">
+                  <path d="M0 90 C 120 40, 220 115, 340 55 C 440 5, 520 75, 600 40 L 600 120 L 0 120 Z" fill="rgba(255,190,180,0.09)"/>
+                </svg>
+                <div class="act-icon" id="act-icon">S1</div>
+                <div class="act-info">
+                  <div class="act-title" id="act-title">No snapshot yet</div>
+                  <span class="act-badge" id="act-badge">Ready</span>
+                </div>
+                <div class="act-stats">
+                  <div class="act-time" id="act-time">Protect your saves</div>
+                  <div class="act-sub" id="act-sub">Click Snapshot to create checkpoint #1</div>
+                </div>
+                <div class="act-btns">
+                  <button id="act-btn-snap" class="circle-action coral" type="button" title="Snapshot" aria-label="Take snapshot">
+                    <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                  </button>
+                  <button id="act-btn-open" class="circle-action white" type="button" title="View Details" aria-label="View details">›</button>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <section class="stats-card" aria-label="Vault statistics">
+            <div class="sec-head">
+              <h2>Your Statistics</h2>
+              <button id="btn-stats-library" class="link-arrow" type="button" title="Open Library" aria-label="Open Library">→</button>
+            </div>
+            <div class="ring-stage">
+              <svg class="organic-ring" viewBox="0 0 260 260" aria-hidden="true">
+                <defs>
+                  <linearGradient id="g-coral" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stop-color="#ff8a75"/>
+                    <stop offset="100%" stop-color="#b8324c"/>
+                  </linearGradient>
+                  <linearGradient id="g-lav" x1="0%" y1="100%" x2="100%" y2="0%">
+                    <stop offset="0%" stop-color="#8b7ef8"/>
+                    <stop offset="100%" stop-color="#ffd8c4"/>
+                  </linearGradient>
+                </defs>
+                <path class="ring-blob b1" d="M130 22 C192 26, 232 68, 234 130 C236 190, 188 232, 130 236 C68 240, 26 194, 24 130 C22 72, 70 18, 130 22 Z" fill="url(#g-coral)" opacity="0.58"/>
+                <path class="ring-blob b2" d="M132 34 C188 42, 224 88, 218 144 C212 198, 168 228, 114 222 C60 216, 30 166, 38 112 C46 58, 82 26, 132 34 Z" fill="url(#g-lav)" opacity="0.52"/>
+                <path class="ring-blob b3" d="M124 44 C174 36, 218 76, 216 132 C214 188, 174 220, 126 218 C72 216, 40 176, 42 126 C44 78, 76 52, 124 44 Z" fill="#f7e3d4" opacity="0.22"/>
+                <circle cx="130" cy="130" r="66" fill="var(--stats-core)" stroke="rgba(255,220,210,0.16)" stroke-width="1"/>
+              </svg>
+              <div class="ring-center">
+                <span class="ring-k">Total saved</span>
+                <strong id="stat-total-size">0 B</strong>
+                <span id="stat-total-games" class="ring-sub">0 games</span>
+              </div>
+            </div>
+            <div class="stat-circles" id="stat-circles"></div>
+          </section>
+        </div>
+      </main>
+
+      <!-- FULL LIBRARY VIEW -->
+      <main id="view-library-panel" class="view-pane hidden">
+        <div class="lib-head">
+          <div>
+            <h1 id="library-heading">All Games</h1>
+            <p id="library-sub" class="muted">0 save folders</p>
+          </div>
+          <div class="lib-controls">
+            <select id="sort-select" class="select-pill" aria-label="Sort games">
+              <option value="recent">Sort: Recent</option>
+              <option value="name">Sort: Name A–Z</option>
+              <option value="size">Sort: Size</option>
+              <option value="snaps">Sort: Snapshots</option>
+              <option value="playable">Sort: Playable First</option>
+            </select>
+            <div class="segmented" role="group" aria-label="View mode">
+              <button id="view-grid" class="seg-btn active" type="button" title="Poster Grid" aria-label="Grid view">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+              </button>
+              <button id="view-list" class="seg-btn" type="button" title="Compact List" aria-label="List view">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
+              </button>
+            </div>
+            <button id="btn-snapshot-all" class="btn-glass-sm" type="button">Snapshot All</button>
+          </div>
+        </div>
+
+        <div id="platform-chips" class="platform-chips" role="tablist" aria-label="Filter by platform"></div>
+        <div id="memcards-strip" class="memcards-strip hidden" aria-label="PS2 Memory Cards"></div>
+        <div id="games-container" class="games-grid" role="list"></div>
+      </main>
+
+      <!-- SYNC & HEALTH VIEW -->
+      <main id="view-health-panel" class="view-pane hidden">
+        <div class="lib-head">
+          <div>
+            <h1>Sync &amp; Vault Health</h1>
+            <p class="muted">Zero-daemon folder sync, SHA-256 integrity checks, and pin-aware pruning.</p>
+          </div>
+        </div>
+        <div class="health-grid">
+          <div class="glass-card">
+            <div class="health-icon coral">⇄</div>
+            <h2>Conflict-Safe Folder Sync</h2>
+            <p class="muted">Point at Google Drive, OneDrive, Dropbox, Syncthing, USB, or a LAN share. Divergent histories are preserved instead of silently overwritten.</p>
+            <button id="btn-sync" class="btn-coral" type="button">Choose Sync Folder…</button>
+            <div id="sync-result" class="health-result hidden"></div>
+          </div>
+          <div class="glass-card">
+            <div class="health-icon ok">✓</div>
+            <h2>SHA-256 Integrity Audit</h2>
+            <p class="muted">Decompress every Zstd blob in the local vault and verify its exact SHA-256 digest.</p>
+            <button id="btn-verify" class="btn-glass-sm" type="button">Verify Entire Vault</button>
+            <div id="verify-result" class="health-result hidden"></div>
+          </div>
+          <div class="glass-card">
+            <div class="health-icon warn">◇</div>
+            <h2>Safe Retention Cleanup</h2>
+            <p class="muted">Keep the newest snapshots per game plus every pinned checkpoint, then remove unreferenced blobs.</p>
+            <div class="inline-row">
+              <label class="muted" for="clean-keep">Keep last</label>
+              <input id="clean-keep" type="number" min="1" max="100" value="10" class="num-input" />
+              <button id="btn-clean" class="btn-glass-sm" type="button">Run Cleanup</button>
+            </div>
+            <div id="clean-result" class="health-result hidden"></div>
+          </div>
+          <div class="glass-card">
+            <div class="health-icon plum">◎</div>
+            <h2>Vault Location</h2>
+            <p class="muted" id="vault-size-summary">0 B stored locally</p>
+            <code class="vault-code" id="vault-path-full">—</code>
+          </div>
+        </div>
+      </main>
+
+      <!-- SETTINGS VIEW -->
+      <main id="view-settings-panel" class="view-pane hidden">
+        <div class="lib-head">
+          <div>
+            <h1>Game Folders, Artwork &amp; Settings</h1>
+            <p class="muted">Auto-detect installed executables from Steam, Epic, and your own folders. Add an optional SteamGridDB key for Switch/Wii U art.</p>
+          </div>
+        </div>
+        <div class="health-grid">
+          <div class="glass-card settings-wide">
+            <h2>Installed Game Folders (Local EXE Scanner)</h2>
+            <p class="muted" id="installed-count-text">Steam &amp; Epic manifests are detected automatically. Add any extra local folders containing installed games so SlotOne discovers their <code>.exe</code> and enables <strong>Play</strong> / <strong>Load &amp; Play</strong>.</p>
+            <div class="inline-row">
+              <button id="btn-add-game-dir" class="btn-coral" type="button">+ Add Game Library Folder</button>
+            </div>
+            <div id="game-dirs-list" class="hidden-list"></div>
+          </div>
+
+          <div class="glass-card settings-wide">
+            <h2>SteamGridDB API Key (Optional)</h2>
+            <p class="muted">Stored strictly locally in <code>settings.json</code>. Free key at steamgriddb.com → Preferences → API for Switch, Wii U &amp; custom heroes.</p>
+            <div class="key-row">
+              <input id="sgdb-key-input" type="password" class="text-input" placeholder="Paste SteamGridDB API key…" />
+              <button id="btn-save-sgdb" class="btn-coral" type="button">Save Key</button>
+              <button id="btn-refresh-art" class="btn-glass-sm" type="button">Re-fetch All Art</button>
+            </div>
+            <div id="sgdb-status" class="health-result hidden"></div>
+          </div>
+
+          <div class="glass-card settings-wide">
+            <h2>Hidden Folders</h2>
+            <p class="muted">Restore any folder you hid from your local library.</p>
+            <div id="hidden-list" class="hidden-list"></div>
+          </div>
+        </div>
+      </main>
+    </div>
+
+    <!-- Far-Right Quick Access Rail -->
+    <aside class="rail-right" aria-label="Quick access games and platforms">
+      <div class="profile-chip" id="user-avatar" title="SlotOne User">S1</div>
+      <div class="rail-right-group" id="quick-avatars" aria-label="Recent games"></div>
+      <div class="rail-right-sep" aria-hidden="true"></div>
+      <div class="rail-right-group" id="quick-platforms" aria-label="Platform shortcuts"></div>
+    </aside>
+  </div>
+
+  <!-- Game Detail Slide-Over Drawer -->
+  <div id="drawer-backdrop" class="drawer-backdrop hidden" aria-hidden="true"></div>
+  <aside id="detail-drawer" class="drawer hidden" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
+    <div class="drawer-hero">
+      <div class="drawer-hero-bg" id="drawer-hero-bg"></div>
+      <div class="drawer-hero-shade"></div>
+      <button id="btn-close-drawer" class="drawer-close" type="button" aria-label="Close details">✕</button>
+      <div class="drawer-hero-body">
+        <div id="drawer-poster" class="drawer-poster"></div>
+        <div class="drawer-title-col">
+          <div class="badge-row">
+            <span id="drawer-platform" class="hero-pill"></span>
+            <span id="drawer-playtime" class="hero-plat-icon hidden"></span>
+          </div>
+          <h2 id="drawer-title">Game Title</h2>
+          <div class="drawer-cta">
+            <button id="btn-drawer-play" class="btn-coral hidden" type="button">▶ Play</button>
+            <button id="btn-drawer-snapshot" class="btn-white" type="button">Snapshot Now</button>
+            <button id="btn-drawer-link-exe" class="btn-glass-sm" type="button">Link .exe</button>
+            <button id="btn-drawer-open" class="btn-glass-sm" type="button">Open Folder</button>
+            <button id="btn-drawer-copy" class="btn-glass-sm" type="button">Copy Path</button>
+            <button id="btn-drawer-hide" class="btn-glass-sm btn-danger-ghost" type="button" title="Hide from Library">Hide</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="drawer-body">
+      <div class="meta-grid">
+        <div class="meta-box">
+          <span class="meta-k">APP / SOURCE</span>
+          <strong id="meta-app">—</strong>
+        </div>
+        <div class="meta-box">
+          <span class="meta-k">ID / SERIAL</span>
+          <strong id="meta-id">—</strong>
+        </div>
+        <div class="meta-box">
+          <span class="meta-k">FILES &amp; SIZE</span>
+          <strong id="meta-size">—</strong>
+        </div>
+        <div class="meta-box">
+          <span class="meta-k">LAST MODIFIED</span>
+          <strong id="meta-mtime">—</strong>
+        </div>
+        <div class="meta-box meta-span">
+          <span class="meta-k">SAVE LOCATION</span>
+          <code id="meta-path">—</code>
+        </div>
+        <div class="meta-box meta-span hidden" id="meta-exe-box">
+          <span class="meta-k">LINKED LAUNCH TARGET</span>
+          <code id="meta-exe">—</code>
+        </div>
+        <div class="meta-box meta-span hidden" id="meta-roots-box">
+          <span class="meta-k">ALL SAVE LOCATIONS</span>
+          <div id="meta-roots-list" class="roots-list"></div>
+        </div>
+      </div>
+
+      <div class="drawer-tabs" role="tablist">
+        <button class="dtab active" data-dtab="snapshots" type="button">Snapshots <span id="dtab-snap-count" class="dtab-count">0</span></button>
+        <button class="dtab" data-dtab="files" type="button">Save Files <span id="dtab-file-count" class="dtab-count">0</span></button>
+      </div>
+
+      <div id="dtab-panel-snapshots" class="dtab-panel"></div>
+      <div id="dtab-panel-files" class="dtab-panel hidden"></div>
+    </div>
+  </aside>
+
+  <!-- Add Custom Save Dialog -->
+  <dialog id="custom-dialog" class="dialog" aria-labelledby="custom-dialog-title">
+    <form id="custom-form" method="dialog">
+      <h2 id="custom-dialog-title">Add Custom Save Folder</h2>
+      <label class="field">
+        <span>Game Name</span>
+        <input id="custom-name" type="text" required placeholder="e.g. Elden Ring" />
+      </label>
+      <label class="field">
+        <span>Platform / Source</span>
+        <select id="custom-kind">
+          <option value="custom">Custom</option>
+          <option value="steam">Steam</option>
+          <option value="epic">Epic</option>
+          <option value="gog">GOG</option>
+          <option value="ea">EA App</option>
+          <option value="ubisoft">Ubisoft</option>
+          <option value="switch">Switch</option>
+          <option value="wiiu">Wii U</option>
+          <option value="ps1">PS1</option>
+          <option value="ps2">PS2</option>
+          <option value="ps3">PS3</option>
+          <option value="ps4">PS4</option>
+          <option value="psp">PSP</option>
+          <option value="gc-wii">GC / Wii</option>
+          <option value="retroarch">RetroArch</option>
+          <option value="saved-games">Saved Games</option>
+          <option value="my-games">My Games</option>
+          <option value="documents">Documents</option>
+        </select>
+      </label>
+      <label class="field">
+        <span>Save Directory</span>
+        <div class="path-picker">
+          <input id="custom-path" type="text" required placeholder="Choose folder…" />
+          <button id="btn-pick-custom" class="btn-glass-sm" type="button">Browse</button>
+        </div>
+      </label>
+      <label class="field">
+        <span>Note (Optional)</span>
+        <input id="custom-note" type="text" placeholder="e.g. Main 100% playthrough" />
+      </label>
+      <div class="dialog-actions">
+        <button id="btn-cancel-custom" class="btn-glass-sm" type="button">Cancel</button>
+        <button class="btn-coral" type="submit">Add Game</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script>/*__SLOTONE_JS__*/</script>
+</body>
+</html>

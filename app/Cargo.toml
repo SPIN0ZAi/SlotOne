@@ -1,0 +1,24 @@
+[package]
+name = "slotone"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Content-addressed game save time machine with Liquid Glass desktop UI & full CLI parity"
+
+[[bin]]
+name = "slotone"
+path = "src/main.rs"
+
+[dependencies]
+rfd = "0.18"
+serde = { workspace = true }
+serde_json = { workspace = true }
+slotone-core = { path = "../crates/slotone-core" }
+tao = "0.37"
+ureq = { version = "2.12", default-features = false, features = ["tls", "json"] }
+wry = { version = "0.57" }
+
+[dev-dependencies]
+tempfile = { workspace = true }
