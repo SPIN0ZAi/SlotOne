@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SlotOne — Content-Addressed Game Save Time Machine &amp; Game Hub</title>
+  <meta name="description" content="A fast, clean-room, content-addressed game save time machine, unified Game Hub & launcher built in Rust." />
+  <link rel="icon" type="image/svg+xml" href="brand/slotone-mark.svg" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="ambient" aria-hidden="true"></div>
+
+  <header class="nav-wrap">
+    <div class="container nav">
+      <a href="#top" class="brand">
+        <img src="brand/slotone-mark.svg" width="34" height="34" alt="SlotOne" />
+        <span>SlotOne</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#features">Features</a>
+        <a href="#showcase">Showcase</a>
+        <a href="#architecture">Architecture</a>
+        <a href="#palette">Palette</a>
+        <a href="#cli">CLI</a>
+      </nav>
+      <a class="btn-coral" href="https://github.com/SPIN0ZAi/SlotOne">GitHub →</a>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero -->
+    <section class="hero container">
+      <div class="hero-copy">
+        <span class="eyebrow">RUST 2024 · #![FORBID(UNSAFE_CODE)] · MIT</span>
+        <h1>Your saves.<br/>Every platform.<br/><span>Zero guesswork.</span></h1>
+        <p class="lead">
+          SlotOne is a content-addressed game save time machine, unified Game Hub, and launcher with SHA-256 + Zstd snapshots,
+          conflict-safe BYOC sync, live session telemetry, and a warm frosted mahogany desktop UI.
+        </p>
+        <div class="hero-cta">
+          <a class="btn-white" href="#cli">Quick Start</a>
+          <a class="btn-glass" href="#showcase">Explore Screenshots</a>
+        </div>
+        <div class="hero-metrics">
+          <div><strong>0 B</strong><span>for unchanged files</span></div>
+          <div><strong>10+</strong><span>emulators &amp; stores</span></div>
+          <div><strong>1:1</strong><span><code>--json</code> CLI parity</span></div>
+        </div>
+      </div>
+
+      <div class="hero-shot">
+        <div class="shot-glow" aria-hidden="true"></div>
+        <img src="assets/home-dark.png" alt="SlotOne Home Dashboard screenshot" />
+      </div>
+    </section>
+
+    <!-- Features Bento -->
+    <section id="features" class="section container">
+      <div class="sec-title">
+        <span class="eyebrow">BUILT FOR REAL GAMERS &amp; ENGINEERS</span>
+        <h2>Everything scattered save managers miss.</h2>
+      </div>
+      <div class="bento">
+        <article class="card wide">
+          <span class="badge coral">Core Engine</span>
+          <h3>SHA-256 + Zstd Deduplicated Vault</h3>
+          <p>Every checkpoint hashes and compresses files into immutable blobs (<code>blobs/&lt;prefix&gt;/&lt;hash&gt;.zst</code>). Snapshot before every boss fight — unchanged data consumes zero extra disk, and restoring always takes a pre-restore safety backup first.</p>
+        </article>
+        <article class="card">
+          <span class="badge ok">Zero Friction</span>
+          <h3>Unified Game Hub</h3>
+          <p>Merges Steam, Saved Games, and Documents save roots into one clean card with cached HD posters, <code>★ Favorites</code>, and <code>Playable</code> filtering.</p>
+        </article>
+        <article class="card">
+          <span class="badge plum">Launcher</span>
+          <h3>Load &amp; Play Slots</h3>
+          <p>Detect Steam, Epic, and custom local <code>.exe</code> libraries. Restore any past checkpoint and launch straight into it with one click.</p>
+        </article>
+        <article class="card">
+          <span class="badge peach">Telemetry</span>
+          <h3>Sessions &amp; Metadata</h3>
+          <p>Tracks total playtime, last played, live session timers, disk size, PE version, achievements, guides, min specs &amp; local franchise recommendations.</p>
+        </article>
+        <article class="card">
+          <span class="badge coral">Sync</span>
+          <h3>Conflict-Safe BYOC</h3>
+          <p>Pure-Rust vault sync over OneDrive, Google Drive, Dropbox, Syncthing, USB, or LAN SMB. Zero background <code>rclone</code> zombies, zero server bills.</p>
+        </article>
+      </div>
+    </section>
+
+    <!-- Interactive Screenshot Showcase -->
+    <section id="showcase" class="section container">
+      <div class="sec-title">
+        <span class="eyebrow">LIVE INTERFACE</span>
+        <h2>Warm burgundy glass. Dark &amp; rose-cream light.</h2>
+      </div>
+
+      <div class="shot-tabs" role="tablist" aria-label="Screenshots">
+        <button class="shot-tab active" data-shot="assets/home-dark.png" data-caption="Home Dashboard — Auto-rotating hero banner, quick-jump stack, organic Vault Statistics ring & labeled collapsible sidebar." type="button">Home (Dark)</button>
+        <button class="shot-tab" data-shot="assets/library-dark.png" data-caption="Unified Game Library — 1 card per game across saves and installed executables, Favorites, Playable filter & native slotoneart:// cover caching." type="button">Library Grid</button>
+        <button class="shot-tab" data-shot="assets/game-hub-drawer.png" data-caption="5-Tab Game Hub Drawer — Overview, Saves (Load & Play), Sessions, Achievements, Files, Store/Guides links & local franchise suggestions." type="button">Game Hub Drawer</button>
+        <button class="shot-tab" data-shot="assets/home-light.png" data-caption="Rose-Cream Light Theme — Full contrast parity with prefers-reduced-motion support and keyboard shortcuts." type="button">Home (Light)</button>
+      </div>
+
+      <div class="shot-stage">
+        <img id="stage-img" src="assets/home-dark.png" alt="SlotOne UI preview" />
+        <p id="stage-caption" class="shot-caption">Home Dashboard — Auto-rotating hero banner, quick-jump stack, organic Vault Statistics ring &amp; labeled collapsible sidebar.</p>
+      </div>
+    </section>
+
+    <!-- Architecture -->
+    <section id="architecture" class="section container">
+      <div class="sec-title">
+        <span class="eyebrow">ENGINEERING</span>
+        <h2>Small, auditable, crash-safe Rust architecture.</h2>
+      </div>
+      <div class="arch-grid">
+        <div class="arch-step">
+          <span class="step-num">01</span>
+          <h3>Discovery &amp; EXE Linker</h3>
+          <p>Parses Steam VDF/ACF, Epic <code>.item</code>, Ryujinx <code>ExtraData0</code>, Cemu <code>meta.xml</code>, PCSX2 memcards &amp; savestates, publisher containers, and custom game folders.</p>
+        </div>
+        <div class="arch-step">
+          <span class="step-num">02</span>
+          <h3>Content-Addressed Vault</h3>
+          <p>Atomic temp-file + rename writes, traversal-guarded POSIX paths, SHA-256 verification on restore, and pin-aware garbage collection.</p>
+        </div>
+        <div class="arch-step">
+          <span class="step-num">03</span>
+          <h3>Native Custom Protocol</h3>
+          <p>Serves cached cover and hero artwork through <code>slotoneart://</code> directly from disk — zero base64 IPC lag and zero hover flicker.</p>
+        </div>
+        <div class="arch-step">
+          <span class="step-num">04</span>
+          <h3>Local-First Telemetry</h3>
+          <p>Tracks favorites, playtime, and sessions strictly in local JSON. No analytics, no cloud accounts, no secrets ever stored in the repository.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Brand Palette -->
+    <section id="palette" class="section container">
+      <div class="sec-title">
+        <span class="eyebrow">VISUAL IDENTITY</span>
+        <h2>Official SlotOne color palette.</h2>
+      </div>
+      <div class="swatches">
+        <div class="swatch"><div style="background:#3B171C"></div><strong>Wine Mahogany</strong><code>#3B171C</code></div>
+        <div class="swatch"><div style="background:#260F14"></div><strong>Espresso Glass</strong><code>#260F14</code></div>
+        <div class="swatch"><div style="background:#E85F60"></div><strong>SlotOne Coral</strong><code>#E85F60</code></div>
+        <div class="swatch"><div style="background:#FCE3CF"></div><strong>Peach Cream</strong><code>#FCE3CF</code></div>
+        <div class="swatch"><div style="background:#8B6FF7"></div><strong>Memory Card Plum</strong><code>#8B6FF7</code></div>
+        <div class="swatch"><div style="background:#34D399"></div><strong>Safe Sync Emerald</strong><code>#34D399</code></div>
+      </div>
+    </section>
+
+    <!-- CLI Quick Start -->
+    <section id="cli" class="section container">
+      <div class="sec-title">
+        <span class="eyebrow">QUICK START</span>
+        <h2>Launch the UI or script every action.</h2>
+      </div>
+      <div class="code-card">
+        <button id="copy-cli" class="btn-glass copy-btn" type="button">Copy</button>
+        <pre><code id="cli-snippet">cargo run --release
+slotone scan --json
+slotone snapshot-all --source ps2
+slotone restore my-game &lt;snapshot_id&gt;
+slotone sync "D:\Synced\SlotOneVault"
+slotone verify</code></pre>
+      </div>
+    </section>
+  </main>
+
+  <footer class="container footer">
+    <div class="brand">
+      <img src="brand/slotone-mark.svg" width="24" height="24" alt="" />
+      <span>SlotOne</span>
+    </div>
+    <p>MIT License · Built with Rust by <a href="https://github.com/SPIN0ZAi">Soulaimane Ben Louaret (@SPIN0ZAi)</a>.</p>
+  </footer>
+
+  <script src="script.js"></script>
+</body>
+</html>
