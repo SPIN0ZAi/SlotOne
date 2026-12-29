@@ -326,6 +326,7 @@
           <h2 id="drawer-title">Game Title</h2>
           <div class="drawer-cta">
             <button id="btn-drawer-play" class="btn-coral hidden" type="button">▶ Play</button>
+            <button id="btn-drawer-fav" class="btn-glass-sm" type="button" title="Toggle Favorite">☆ Favorite</button>
             <button id="btn-drawer-snapshot" class="btn-white" type="button">Snapshot Now</button>
             <button id="btn-drawer-link-exe" class="btn-glass-sm" type="button">Link .exe</button>
             <button id="btn-drawer-open" class="btn-glass-sm" type="button">Open Folder</button>
@@ -336,26 +337,31 @@
       </div>
     </div>
 
+    <div id="session-banner" class="session-banner hidden">
+      <span><span class="spin-dot"></span> Playing now · <strong id="session-live-timer">00:00</strong></span>
+      <button id="btn-end-session" class="btn-glass-sm" type="button">End Session</button>
+    </div>
+
     <div class="drawer-body">
       <div class="meta-grid">
         <div class="meta-box">
-          <span class="meta-k">APP / SOURCE</span>
-          <strong id="meta-app">—</strong>
+          <span class="meta-k">TIME PLAYED</span>
+          <strong id="meta-played">—</strong>
         </div>
         <div class="meta-box">
-          <span class="meta-k">ID / SERIAL</span>
-          <strong id="meta-id">—</strong>
+          <span class="meta-k">LAST PLAYED</span>
+          <strong id="meta-last-played">—</strong>
         </div>
         <div class="meta-box">
-          <span class="meta-k">FILES &amp; SIZE</span>
-          <strong id="meta-size">—</strong>
+          <span class="meta-k">DISK SIZE &amp; VERSION</span>
+          <strong id="meta-disk-ver">—</strong>
         </div>
         <div class="meta-box">
-          <span class="meta-k">LAST MODIFIED</span>
+          <span class="meta-k">INSTALLED / SAVED</span>
           <strong id="meta-mtime">—</strong>
         </div>
         <div class="meta-box meta-span">
-          <span class="meta-k">SAVE LOCATION</span>
+          <span class="meta-k">PRIMARY PATH</span>
           <code id="meta-path">—</code>
         </div>
         <div class="meta-box meta-span hidden" id="meta-exe-box">
@@ -369,11 +375,29 @@
       </div>
 
       <div class="drawer-tabs" role="tablist">
-        <button class="dtab active" data-dtab="snapshots" type="button">Snapshots <span id="dtab-snap-count" class="dtab-count">0</span></button>
-        <button class="dtab" data-dtab="files" type="button">Save Files <span id="dtab-file-count" class="dtab-count">0</span></button>
+        <button class="dtab active" data-dtab="overview" type="button">Overview</button>
+        <button class="dtab" data-dtab="snapshots" type="button">Saves <span id="dtab-snap-count" class="dtab-count">0</span></button>
+        <button class="dtab" data-dtab="sessions" type="button">Sessions <span id="dtab-sess-count" class="dtab-count">0</span></button>
+        <button class="dtab" data-dtab="achievements" type="button">Achievements <span id="dtab-ach-count" class="dtab-count">—</span></button>
+        <button class="dtab" data-dtab="files" type="button">Files <span id="dtab-file-count" class="dtab-count">0</span></button>
       </div>
 
-      <div id="dtab-panel-snapshots" class="dtab-panel"></div>
+      <div id="dtab-panel-overview" class="dtab-panel">
+        <p id="ov-desc" class="muted">Select a game to inspect store info, guides, system requirements, and related titles in your library.</p>
+        <div id="ov-tags" class="ov-tags"></div>
+        <div id="ov-links" class="ov-links"></div>
+        <div id="ov-specs-wrap" class="meta-box hidden">
+          <span class="meta-k">MINIMUM REQUIREMENTS</span>
+          <pre id="ov-specs" class="ov-specs"></pre>
+        </div>
+        <div id="ov-related-wrap" class="hidden">
+          <span class="meta-k" style="margin:6px 0 8px;display:block;">MORE IN YOUR LIBRARY</span>
+          <div id="ov-related" class="ov-related"></div>
+        </div>
+      </div>
+      <div id="dtab-panel-snapshots" class="dtab-panel hidden"></div>
+      <div id="dtab-panel-sessions" class="dtab-panel hidden"></div>
+      <div id="dtab-panel-achievements" class="dtab-panel hidden"></div>
       <div id="dtab-panel-files" class="dtab-panel hidden"></div>
     </div>
   </aside>
