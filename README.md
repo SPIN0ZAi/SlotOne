@@ -227,6 +227,7 @@ cargo build --release
 - Zero external cloud daemons, zero analytics, zero API keys stored in git
 - Strict allowlisted external browser links (`store.steampowered.com`, `steamcommunity.com`, `pcgamingwiki.com`, `gamebanana.com`, `www.nexusmods.com`, and verified open-source save repositories)
 - Strict ID (`[A-Za-z0-9_-]`) and 64-char SHA-256 hex validation across vault reads, writes, and `sync` before any file copy occurs
+- Deletion tombstones (`tombstones/<game_id>.json`) keep pruned unpinned snapshots from resurrecting across `sync`, while protecting pinned peer backups
 - Direct safe executable spawning (no shell string interpolation)
 
 ---
