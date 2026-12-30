@@ -224,19 +224,12 @@ fn is_account_id_segment(seg: &str) -> bool {
     let len = seg.len();
     if (3..=20).contains(&len) && seg.chars().all(|c| c.is_ascii_digit()) {
         // Avoid treating tiny slot numbers ("0", "1", "2") or years ("2024") as account IDs unless longer
-        if len == 4 && (seg.starts_with("19") || seg.starts_with("20")) {
-            return false;
-        }
-        return true;
+        return !(len == 4 && (seg.starts_with("19") || seg.starts_with("20")));
     }
     // 8..=32 hex chars (e.g. Rockstar profile IDs like `A1B2C3D4` or Switch user UUIDs)
-    if (8..=32).contains(&len)
+    (8..=32).contains(&len)
         && seg.chars().all(|c| c.is_ascii_hexdigit())
         && seg.chars().any(|c| c.is_ascii_digit())
-    {
-        return true;
-    }
-    false
 }
 
 fn safe_ext_lower(path: &Path) -> String {
