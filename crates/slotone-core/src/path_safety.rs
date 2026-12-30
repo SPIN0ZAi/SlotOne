@@ -64,7 +64,7 @@ pub fn atomic_write_bytes(dest: &Path, suffix: &str, bytes: &[u8]) -> Result<()>
 ///
 /// Directly addresses Ludusavi #250 (non-native separator `No such file` bugs).
 pub fn normalize_rel_path(raw: &str) -> Result<String> {
-    if raw.is_empty() || raw.contains('\0') {
+    if raw.is_empty() || raw.bytes().any(|b| b < 0x20 || b == 0x7f) {
         return Err(SlotOneError::UnsafePath(raw.to_string()));
     }
 
@@ -72,9 +72,11 @@ pub fn normalize_rel_path(raw: &str) -> Result<String> {
     if replaced.starts_with('/') {
         return Err(SlotOneError::UnsafePath(raw.to_string()));
     }
-    // Reject Windows drive prefixes like `C:...`
+    // Reject Windows drive prefixes like `C:...` or colons / ADS in any segment.
     let bytes = replaced.as_bytes();
-    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+    if (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+        || replaced.contains(':')
+    {
         return Err(SlotOneError::UnsafePath(raw.to_string()));
     }
 
@@ -100,14 +102,14 @@ pub fn safe_join(root: &Path, rel_posix: &str) -> Result<PathBuf> {
     let normalized = normalize_rel_path(rel_posix)?;
     let mut out = root.to_path_buf();
     for seg in normalized.split('/') {
-        out.push(seg);
-    }
-    // Double-check against std::path traversal components
-    for comp in Path::new(&normalized).components() {
-        match comp {
-            Component::Normal(_) => {}
+        let mut comps = Path::new(seg).components();
+        match (comps.next(), comps.next()) {
+            (Some(Component::Normal(_)), None) => out.push(seg),
             _ => return Err(SlotOneError::UnsafePath(rel_posix.to_string())),
         }
+    }
+    if !out.starts_with(root) {
+        return Err(SlotOneError::UnsafePath(rel_posix.to_string()));
     }
     Ok(out)
 }
