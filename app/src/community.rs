@@ -841,7 +841,7 @@ pub fn download_allowlisted_file(
     fs::create_dir_all(dest_dir).map_err(|e| e.to_string())?;
     let safe_name = format!("{}-{}", now_unix(), sanitize_download_filename(file_name));
     let dest = dest_dir.join(&safe_name);
-    let tmp = dest.with_extension("slotone.part");
+    let tmp = slotone_core::path_safety::unique_temp_path(&dest, "slotone.part");
 
     let mut req = http_agent().get(url);
     for (k, v) in extra_headers {
@@ -865,8 +865,10 @@ pub fn download_allowlisted_file(
         out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
     }
     out.flush().map_err(|e| e.to_string())?;
+    out.sync_all().map_err(|e| e.to_string())?;
     drop(out);
     fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
+    slotone_core::path_safety::sync_dir_best_effort(&dest);
     Ok(dest)
 }
 

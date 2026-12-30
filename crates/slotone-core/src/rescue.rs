@@ -14,7 +14,8 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 use crate::discovery::{DiscoveredSave, system_template_vars};
 use crate::error::{Result, SlotOneError, io_err};
 use crate::path_safety::{
-    format_unix_utc, normalize_rel_path, safe_join, slugify_id, walk_save_tree,
+    atomic_write_bytes, format_unix_utc, normalize_rel_path, safe_join, slugify_id,
+    sync_dir_best_effort, unique_temp_path, walk_save_tree,
 };
 use crate::snapshot::create_snapshot;
 use crate::store::Vault;
@@ -176,7 +177,7 @@ pub fn export_rescue_pack(
     if let Some(parent) = output_zip.parent() {
         fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
     }
-    let tmp_path = output_zip.with_extension("slotone.tmp");
+    let tmp_path = unique_temp_path(output_zip, "slotone.tmp");
     let file = File::create(&tmp_path).map_err(|e| io_err(&tmp_path, e))?;
     let mut zip = ZipWriter::new(file);
 
@@ -283,10 +284,14 @@ pub fn export_rescue_pack(
         .map_err(|e| SlotOneError::ManifestParse(format!("ZIP write error: {e}")))?;
     zip.write_all(&manifest_json)
         .map_err(|e| io_err(&tmp_path, e))?;
-    zip.finish()
+    let out_file = zip
+        .finish()
         .map_err(|e| SlotOneError::ManifestParse(format!("ZIP finish error: {e}")))?;
+    out_file.sync_all().map_err(|e| io_err(&tmp_path, e))?;
+    drop(out_file);
 
     fs::rename(&tmp_path, output_zip).map_err(|e| io_err(output_zip, e))?;
+    sync_dir_best_effort(output_zip);
     let archive_bytes = fs::metadata(output_zip).map(|m| m.len()).unwrap_or(0);
 
     Ok(RescueExportReport {
@@ -430,12 +435,9 @@ pub fn restore_rescue_pack(
             if let Some(parent) = dest_file.parent()
                 && !parent.exists()
             {
-                fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
                 dirs_created += 1;
             }
-            let tmp = dest_file.with_extension("slotone.tmp");
-            fs::write(&tmp, &buf).map_err(|e| io_err(&tmp, e))?;
-            fs::rename(&tmp, &dest_file).map_err(|e| io_err(&dest_file, e))?;
+            atomic_write_bytes(&dest_file, "slotone.tmp", &buf)?;
             files_restored += 1;
             game_had_file = true;
         }

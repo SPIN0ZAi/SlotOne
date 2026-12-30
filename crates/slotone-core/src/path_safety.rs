@@ -2,10 +2,62 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
 use crate::error::{Result, SlotOneError, io_err};
+
+static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Generate a collision-free sibling temp path (preserving the given suffix such as
+/// `"slotone.tmp"`, `"zst.tmp"`, or `"json.tmp"`).
+pub fn unique_temp_path(target: &Path, suffix: &str) -> PathBuf {
+    let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    target.with_file_name(format!(".{name}.{pid}.{seq}.{suffix}"))
+}
+
+/// Best-effort directory metadata sync after an atomic rename on POSIX filesystems.
+pub fn sync_dir_best_effort(path: &Path) {
+    #[cfg(unix)]
+    if let Some(parent) = path.parent()
+        && let Ok(dir) = fs::File::open(parent)
+    {
+        let _ = dir.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+/// Write `bytes` to a unique sibling temp file, flush + `sync_all`, rename over `dest`,
+/// and best-effort sync the parent directory.
+pub fn atomic_write_bytes(dest: &Path, suffix: &str, bytes: &[u8]) -> Result<()> {
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
+    }
+    let tmp = unique_temp_path(dest, suffix);
+    let res = (|| -> std::io::Result<()> {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.flush()?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&tmp, dest)?;
+        sync_dir_best_effort(dest);
+        Ok(())
+    })();
+    if let Err(e) = res {
+        let _ = fs::remove_file(&tmp);
+        return Err(io_err(dest, e));
+    }
+    Ok(())
+}
 
 /// Normalize any Windows/Unix relative path separator to POSIX `/` and reject
 /// traversal components, drive prefixes, absolute roots, or null bytes.

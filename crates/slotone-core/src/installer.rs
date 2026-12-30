@@ -1258,23 +1258,22 @@ pub fn apply_save_install(
             fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
             dirs_created += 1;
         }
-        let tmp = dest.with_file_name(format!(
-            "{}.slotone.tmp",
-            dest.file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "file".into())
-        ));
-        {
-            let mut src_f =
-                File::open(&src_file.abs_path).map_err(|e| io_err(&src_file.abs_path, e))?;
-            let mut dst_f = File::create(&tmp).map_err(|e| io_err(&tmp, e))?;
-            io::copy(&mut src_f, &mut dst_f).map_err(|e| io_err(&tmp, e))?;
-            dst_f.flush().map_err(|e| io_err(&tmp, e))?;
+        let tmp = crate::path_safety::unique_temp_path(&dest, "slotone.tmp");
+        let write_res = (|| -> io::Result<()> {
+            let mut src_f = File::open(&src_file.abs_path)?;
+            let mut dst_f = File::create(&tmp)?;
+            io::copy(&mut src_f, &mut dst_f)?;
+            dst_f.flush()?;
+            dst_f.sync_all()?;
+            drop(dst_f);
+            fs::rename(&tmp, &dest)?;
+            crate::path_safety::sync_dir_best_effort(&dest);
+            Ok(())
+        })();
+        if let Err(e) = write_res {
+            let _ = fs::remove_file(&tmp);
+            return Err(io_err(&dest, e));
         }
-        if dest.exists() {
-            let _ = fs::remove_file(&dest);
-        }
-        fs::rename(&tmp, &dest).map_err(|e| io_err(&dest, e))?;
         files_installed += 1;
         bytes_installed = bytes_installed.saturating_add(m.size_bytes);
     }
