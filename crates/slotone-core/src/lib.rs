@@ -39,4 +39,4 @@ pub use snapshot::{
 pub use store::{
     CleanReport, DeletionTombstone, FileEntry, SnapshotMeta, Vault, VaultConfig, VerifyReport,
 };
-pub use sync::{SyncConflict, SyncReport, sync_vaults};
+pub use sync::{SyncConflict, SyncReport, sync_vaults, sync_vaults_cancellable};

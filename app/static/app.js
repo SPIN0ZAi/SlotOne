@@ -56,7 +56,35 @@
     else entry.reject(new Error(msg.error || "Unknown error"));
   };
 
-  // ZERO-FLICKER surgical in-place DOM patching — never destroys innerHTML or hover states!
+  // Zero-flicker surgical in-place DOM patching — never replaces subtree DOM or hover states.
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+
+  function safeArtCssUrl(url) {
+    if (!url) return null;
+    const s = String(url).trim();
+    return /^(slotoneart:|https?:\/\/slotoneart\.localhost\/)/.test(s)
+      ? s.replace(/["'()\\\r\n]/g, "")
+      : null;
+  }
+
+  function createPlayIconSvg() {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("width", "13");
+    svg.setAttribute("height", "13");
+    svg.setAttribute("fill", "currentColor");
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("d", "M8 5v14l11-7z");
+    svg.appendChild(path);
+    return svg;
+  }
+
   function patchGameElements(g) {
     const esc = CSS.escape(g.gameId);
     document.querySelectorAll(`[data-game-id="${esc}"]`).forEach((el) => {
@@ -88,15 +116,47 @@
     const curHero = pool[heroIndex % Math.max(1, pool.length)];
     if (curHero && curHero.gameId === g.gameId && activeView === "home") {
       document.getElementById("hero-title").textContent = g.gameName;
-      const hSrc = bestHeroSrc(g);
+      const hSrc = safeArtCssUrl(bestHeroSrc(g));
       if (hSrc) document.getElementById("hero-art").style.backgroundImage = `url("${hSrc}")`;
     }
   }
 
   let pillRaf = null;
   let lastProgress = null;
+  const activeOps = new Map();
+  let opPillTimer = null;
+
+  function refreshOpStatusPill() {
+    const pill = document.getElementById("op-status-pill");
+    const txt = document.getElementById("op-status-text");
+    if (!pill || !txt) return;
+    if (activeOps.size === 0) {
+      clearTimeout(opPillTimer);
+      opPillTimer = null;
+      pill.classList.add("hidden");
+      return;
+    }
+    const labels = Array.from(activeOps.values());
+    txt.textContent = labels[labels.length - 1] || "Working…";
+    if (!opPillTimer && pill.classList.contains("hidden")) {
+      opPillTimer = setTimeout(() => {
+        opPillTimer = null;
+        if (activeOps.size > 0) pill.classList.remove("hidden");
+      }, 250);
+    }
+  }
+
   window.__slotoneEvent = (ev) => {
     if (!ev) return;
+    if (ev.type === "op_progress") {
+      const id = ev.opId;
+      if (id !== undefined && id !== null) {
+        if (ev.active) activeOps.set(id, ev.label || "Working…");
+        else activeOps.delete(id);
+        refreshOpStatusPill();
+      }
+      return;
+    }
     if (ev.type === "artwork") {
       const g = allGames.find((x) => x.gameId === ev.gameId);
       if (g) {
@@ -147,7 +207,19 @@
       done.classList.remove("hidden");
       if (ev.ok) {
         const r = ev.report;
-        done.innerHTML = `<strong>All set to format safely!</strong><br/>Packed <strong>${r.games_packed} games</strong> (${r.files_packed} files) · ${formatBytes(r.raw_bytes)} raw → <strong>${formatBytes(r.archive_bytes)} ZIP</strong><br/><code style="font-size:11px;opacity:.8">${r.archive_path}</code>`;
+        const pathCode = el("code", null, r.archive_path);
+        pathCode.style.fontSize = "11px";
+        pathCode.style.opacity = ".8";
+        done.replaceChildren(
+          el("strong", null, "All set to format safely!"),
+          document.createElement("br"),
+          document.createTextNode("Packed "),
+          el("strong", null, `${r.games_packed} games`),
+          document.createTextNode(` (${r.files_packed} files) · ${formatBytes(r.raw_bytes)} raw → `),
+          el("strong", null, `${formatBytes(r.archive_bytes)} ZIP`),
+          document.createElement("br"),
+          pathCode,
+        );
         launchConfetti();
         showToast(`Rescue ZIP created (${formatBytes(r.archive_bytes)})!`);
       } else {
@@ -160,7 +232,15 @@
       done.classList.remove("hidden");
       if (ev.ok) {
         const r = ev.report;
-        done.innerHTML = `<strong>Welcome back! Everything is restored.</strong><br/>Restored <strong>${r.games_restored} games</strong> (${r.files_restored} files) · Created <strong>${r.dirs_created}</strong> missing folder(s) · ${r.safety_snapshots} safety backup(s) · ${r.checksum_errors.length} checksum error(s).`;
+        done.replaceChildren(
+          el("strong", null, "Welcome back! Everything is restored."),
+          document.createElement("br"),
+          document.createTextNode("Restored "),
+          el("strong", null, `${r.games_restored} games`),
+          document.createTextNode(` (${r.files_restored} files) · Created `),
+          el("strong", null, String(r.dirs_created)),
+          document.createTextNode(` missing folder(s) · ${r.safety_snapshots} safety backup(s) · ${r.checksum_errors.length} checksum error(s).`),
+        );
         launchConfetti();
         scan(true);
       } else {
@@ -183,7 +263,7 @@
         renderInstallPreview(ev.preview);
       } else {
         const alerts = document.getElementById("install-alerts");
-        alerts.innerHTML = "";
+        alerts.replaceChildren();
         const box = document.createElement("div");
         box.className = "install-alert danger";
         box.textContent = ev.error || "Could not inspect save archive.";
@@ -199,7 +279,7 @@
       document.getElementById("install-busy").classList.add("hidden");
       const done = document.getElementById("install-done-box");
       done.classList.remove("hidden");
-      done.innerHTML = "";
+      done.replaceChildren();
       if (ev.ok && ev.report) {
         const r = ev.report;
         document.getElementById("install-preview-box").classList.add("hidden");
@@ -259,7 +339,7 @@
 
   function openInstallModal(sourcePath = null, targetGameId = null) {
     const dlg = document.getElementById("install-save-dialog");
-    document.getElementById("install-alerts").innerHTML = "";
+    document.getElementById("install-alerts").replaceChildren();
     document.getElementById("install-preview-box").classList.add("hidden");
     document.getElementById("install-done-box").classList.add("hidden");
     document.getElementById("install-busy").classList.add("hidden");
@@ -278,7 +358,7 @@
   function renderInstallPreview(preview) {
     installSourcePath = preview.source_path;
     const alerts = document.getElementById("install-alerts");
-    alerts.innerHTML = "";
+    alerts.replaceChildren();
     if (preview.blocked_dangerous && preview.blocked_dangerous.length) {
       const box = document.createElement("div");
       box.className = "install-alert danger";
@@ -295,7 +375,7 @@
     const candidates = preview.candidates || [];
     installCandidates = candidates;
     const select = document.getElementById("install-target-select");
-    select.innerHTML = "";
+    select.replaceChildren();
     if (!candidates.length) {
       // Fall back to all save-bearing games so the user can always pick manually
       allGames.filter((g) => g.hasSave !== false).forEach((g) => {
@@ -331,7 +411,7 @@
     const c = installCandidates[idx];
     if (!c) return;
     const chips = document.getElementById("install-reasons");
-    chips.innerHTML = "";
+    chips.replaceChildren();
     (c.reasons || []).forEach((r) => {
       const sp = document.createElement("span");
       sp.className = "chip chip-ok";
@@ -352,7 +432,7 @@
     });
     document.getElementById("install-dest-path").textContent = `Target: ${c.target_path}`;
     const list = document.getElementById("install-file-list");
-    list.innerHTML = "";
+    list.replaceChildren();
     const files = c.file_mappings || [];
     if (!files.length) {
       const note = document.createElement("div");
@@ -388,7 +468,7 @@
     const status = document.getElementById("comm-status");
     const list = document.getElementById("comm-list");
     status.textContent = `Searching GameBanana & open-source save repositories for ${g.gameName}…`;
-    list.innerHTML = "";
+    list.replaceChildren();
     ipc("search_community_saves", {
       gameId: g.gameId,
       gameName: g.gameName,
@@ -402,7 +482,7 @@
   function renderCommunitySaves(g, result) {
     const status = document.getElementById("comm-status");
     const list = document.getElementById("comm-list");
-    list.innerHTML = "";
+    list.replaceChildren();
     const items = (result && result.items) || [];
     const provs = ((result && result.providers_checked) || []).join(", ");
     status.textContent = items.length
@@ -539,12 +619,13 @@
       document.getElementById("rescue-summary").textContent =
         `From ${p.source_host} (${p.created_utc.slice(0, 10)}) — ${p.total_games} games · ${p.total_files} files · ${formatBytes(p.total_raw_bytes)}`;
       const list = document.getElementById("rescue-preview-list");
-      list.innerHTML = "";
+      list.replaceChildren();
       p.games.slice(0, 40).forEach((g) => {
         const row = document.createElement("div"); row.className = "rescue-row";
-        row.innerHTML = `<span><strong></strong> (${g.file_count})</span><code></code>`;
-        row.querySelector("strong").textContent = g.game_name;
-        row.querySelector("code").textContent = `${g.will_create_dir ? "[NEW] " : ""}${g.destination_path}`;
+        const left = el("span");
+        left.append(el("strong", null, g.game_name), document.createTextNode(` (${g.file_count})`));
+        const right = el("code", null, `${g.will_create_dir ? "[NEW] " : ""}${g.destination_path}`);
+        row.append(left, right);
         list.appendChild(row);
       });
       if (p.games.length > 40) {
@@ -674,7 +755,10 @@
     const fb = document.createElement("div");
     fb.className = "card-fallback img-slot";
     fb.style.background = posterGradient(g);
-    fb.innerHTML = `<div class="card-monogram">${monogram(g.gameName)}</div><div class="card-fallback-label">${g.sourceApp || g.sourceKind}</div>`;
+    fb.append(
+      el("div", "card-monogram", monogram(g.gameName)),
+      el("div", "card-fallback-label", g.sourceApp || g.sourceKind),
+    );
     if (g.coverUrl) {
       const img = document.createElement("img");
       img.className = "card-art slotone-img";
@@ -757,7 +841,7 @@
     document.getElementById("hero-desc").textContent = `${pluralFiles(hero.fileCount)} · ${hero.totalFormatted} · Last saved ${relativeTime(hero.lastModifiedUnix)}${hero.playtime ? ` · Played ${formatPlaytime(hero.playtime)}` : ""} — ${hero.path}`;
 
     const miniStack = document.getElementById("hero-mini-stack");
-    miniStack.innerHTML = "";
+    miniStack.replaceChildren();
     pool.slice(0, 3).forEach((g) => {
       const av = document.createElement("div");
       av.className = "hero-mini-av"; av.style.background = posterGradient(g);
@@ -774,7 +858,7 @@
     document.getElementById("hero-cta-open").onclick = () => openDrawer(hero);
 
     const dotsHost = document.getElementById("hero-dots");
-    dotsHost.innerHTML = "";
+    dotsHost.replaceChildren();
     heroGames.forEach((_, idx) => {
       const d = document.createElement("button");
       d.type = "button";
@@ -791,7 +875,7 @@
     const pool = featuredPool();
 
     const qHost = document.getElementById("quick-stack");
-    qHost.innerHTML = "";
+    qHost.replaceChildren();
     const qGames = pool.slice(1, 4).length >= 3 ? pool.slice(1, 4) : allGames.slice(0, 3);
     qGames.forEach((g) => {
       const btn = document.createElement("button");
@@ -808,9 +892,10 @@
         th.appendChild(im);
       }
       const meta = document.createElement("div"); meta.className = "quick-meta";
-      meta.innerHTML = `<div class="quick-title patch-title"></div><div class="quick-sub"></div>`;
-      meta.querySelector(".quick-title").textContent = g.gameName;
-      meta.querySelector(".quick-sub").textContent = `${g.sourceApp || g.sourceKind} · ${g.totalFormatted}${g.canPlay ? " · Playable" : ""}`;
+      meta.append(
+        el("div", "quick-title patch-title", g.gameName),
+        el("div", "quick-sub", `${g.sourceApp || g.sourceKind} · ${g.totalFormatted}${g.canPlay ? " · Playable" : ""}`),
+      );
       const chev = document.createElement("span"); chev.className = "quick-chev"; chev.textContent = "›";
       btn.append(th, meta, chev);
       btn.addEventListener("click", () => openDrawer(g));
@@ -818,7 +903,7 @@
     });
 
     const sHost = document.getElementById("showcase-row");
-    sHost.innerHTML = "";
+    sHost.replaceChildren();
     const showPool = pool.length >= 6 ? pool : allGames;
     for (let i = 0; i < Math.min(3, showPool.length); i++) {
       const g = showPool[(showcaseOffset + i) % showPool.length];
@@ -832,7 +917,7 @@
       const play = document.createElement("button");
       play.type = "button"; play.className = "show-play";
       play.title = g.canPlay ? "Play Game" : "Snapshot Now";
-      play.innerHTML = `<svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>`;
+      play.appendChild(createPlayIconSvg());
       play.addEventListener("click", (e) => { e.stopPropagation(); g.canPlay ? launchGame(g) : takeSnapshot(g); });
       const bdg = document.createElement("span");
       bdg.className = "show-badge" + (g.snapshotCount > 0 ? " ok" : "");
@@ -849,7 +934,7 @@
     }
 
     const snap = recentSnapshots[0];
-    const actIcon = document.getElementById("act-icon"); actIcon.innerHTML = "";
+    const actIcon = document.getElementById("act-icon"); actIcon.replaceChildren();
     const target = snap ? allGames.find((x) => x.gameId === snap.gameId) : allGames[0];
     if (snap) {
       document.getElementById("activity-heading").textContent = "Latest Snapshot";
@@ -878,7 +963,7 @@
     const counts = {};
     for (const g of allGames) counts[g.sourceKind] = (counts[g.sourceKind] || 0) + 1;
     const top3 = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 3);
-    const scHost = document.getElementById("stat-circles"); scHost.innerHTML = "";
+    const scHost = document.getElementById("stat-circles"); scHost.replaceChildren();
     const orbGrads = [
       "linear-gradient(145deg,#ff7f76,#c93e4e)",
       "linear-gradient(145deg,#fce3cf,#c98873)",
@@ -887,14 +972,17 @@
     top3.forEach(([kind, cnt], idx) => {
       const m = PLAT_META[kind] || { label: kind, short: kind.slice(0, 3).toUpperCase() };
       const btn = document.createElement("button"); btn.type = "button"; btn.className = "stat-circle-item";
-      btn.innerHTML = `<div class="stat-orb" style="background:${orbGrads[idx]}${idx === 1 ? ";color:#2b0f14" : ""}">${m.short}</div><span class="stat-orb-label">${cnt}</span><span class="stat-orb-sub">${m.label}</span>`;
+      const orb = el("div", "stat-orb", m.short);
+      orb.style.background = orbGrads[idx];
+      if (idx === 1) orb.style.color = "#2b0f14";
+      btn.append(orb, el("span", "stat-orb-label", String(cnt)), el("span", "stat-orb-sub", m.label));
       btn.addEventListener("click", () => { activePlatform = kind; switchView("library"); });
       scHost.appendChild(btn);
     });
   }
 
   function renderRightRail() {
-    const qaHost = document.getElementById("quick-avatars"); qaHost.innerHTML = "";
+    const qaHost = document.getElementById("quick-avatars"); qaHost.replaceChildren();
     allGames.slice(0, 6).forEach((g) => {
       const btn = document.createElement("button");
       btn.type = "button"; btn.className = "avatar-btn";
@@ -916,7 +1004,7 @@
       qaHost.appendChild(btn);
     });
 
-    const qpHost = document.getElementById("quick-platforms"); qpHost.innerHTML = "";
+    const qpHost = document.getElementById("quick-platforms"); qpHost.replaceChildren();
     ["steam", "switch", "wiiu", "ps2"].forEach((k) => {
       if (!allGames.some((g) => g.sourceKind === k)) return;
       const m = PLAT_META[k];
@@ -944,7 +1032,7 @@
         .filter((k) => k !== "all" && k !== "__fav" && k !== "__playable")
         .sort((a, b) => counts[b] - counts[a]),
     ];
-    host.innerHTML = "";
+    host.replaceChildren();
     for (const k of keys) {
       const m = k === "__fav"
         ? { label: "★ Favorites", color: "#fbbf24" }
@@ -954,7 +1042,9 @@
       const btn = document.createElement("button");
       btn.type = "button"; btn.role = "tab";
       btn.className = "plat-chip" + (activePlatform === k ? " active" : "");
-      btn.innerHTML = `<span class="p-dot" style="background:${m.color}"></span><span>${m.label}</span><span style="opacity:.7">${counts[k] || 0}</span>`;
+      const dot = el("span", "p-dot"); dot.style.background = m.color;
+      const cntEl = el("span", null, String(counts[k] || 0)); cntEl.style.opacity = ".7";
+      btn.append(dot, el("span", null, m.label), cntEl);
       btn.addEventListener("click", () => { activePlatform = k; renderPlatformChips(); renderLibrary(); });
       host.appendChild(btn);
     }
@@ -987,15 +1077,17 @@
     const show = (activeView === "library" || activeView === "backed") && activePlatform === "ps2" && memoryCards.length > 0;
     strip.classList.toggle("hidden", !show);
     if (!show) return;
-    strip.innerHTML = "";
+    strip.replaceChildren();
     memoryCards.forEach((mc) => {
       const tile = document.createElement("div"); tile.className = "memcard-tile";
-      tile.innerHTML = `<div class="memcard-badge">MC</div><div class="memcard-info"><div class="memcard-name"></div><div class="memcard-sub"></div></div>`;
-      tile.querySelector(".memcard-name").textContent = mc.gameName;
-      tile.querySelector(".memcard-sub").textContent = `PS2 Memory Card · ${mc.totalFormatted} · ${mc.snapshotCount} snap(s)`;
+      const info = el("div", "memcard-info");
+      info.append(
+        el("div", "memcard-name", mc.gameName),
+        el("div", "memcard-sub", `PS2 Memory Card · ${mc.totalFormatted} · ${mc.snapshotCount} snap(s)`),
+      );
       const btn = document.createElement("button"); btn.type = "button"; btn.className = "btn-glass-sm"; btn.style.padding = "5px 11px"; btn.textContent = "Snapshot";
       btn.addEventListener("click", () => takeSnapshot({ gameId: mc.gameId, gameName: mc.gameName, sourceKind: mc.sourceKind, path: mc.path }));
-      tile.appendChild(btn);
+      tile.append(el("div", "memcard-badge", "MC"), info, btn);
       strip.appendChild(tile);
     });
   }
@@ -1014,9 +1106,15 @@
 
     const host = document.getElementById("games-container");
     host.className = viewMode === "grid" ? "games-grid" : "games-list";
-    host.innerHTML = "";
+    host.replaceChildren();
     if (!list.length) {
-      host.innerHTML = `<p class="empty">No saves matched your filter. Try clearing search or clicking <strong>+ Add Save</strong>.</p>`;
+      const p = el("p", "empty");
+      p.append(
+        document.createTextNode("No saves matched your filter. Try clearing search or clicking "),
+        el("strong", null, "+ Add Save"),
+        document.createTextNode("."),
+      );
+      host.appendChild(p);
       return;
     }
 
@@ -1049,7 +1147,7 @@
         const info = document.createElement("div"); info.className = "card-info";
         const t = document.createElement("div"); t.className = "card-title patch-title"; t.textContent = g.gameName;
         const m = document.createElement("div"); m.className = "card-meta";
-        m.innerHTML = `<span>${g.totalFormatted}</span><span>${relativeTime(g.lastModifiedUnix)}</span>`;
+        m.append(el("span", null, g.totalFormatted), el("span", null, relativeTime(g.lastModifiedUnix)));
         info.append(t, m); card.appendChild(info);
         card.addEventListener("click", () => openDrawer(g));
         card.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openDrawer(g); } });
@@ -1066,9 +1164,10 @@
           thumb.appendChild(im);
         }
         const nameCol = document.createElement("div");
-        nameCol.innerHTML = `<div class="list-name patch-title"></div><div class="list-sub"></div>`;
-        nameCol.querySelector(".list-name").textContent = g.gameName;
-        nameCol.querySelector(".list-sub").textContent = g.path;
+        nameCol.append(
+          el("div", "list-name patch-title", g.gameName),
+          el("div", "list-sub", g.path),
+        );
         const src = document.createElement("div"); src.className = "list-cell"; src.textContent = g.sourceApp || g.sourceKind;
         const sz = document.createElement("div"); sz.className = "list-cell"; sz.textContent = g.totalFormatted;
         const fl = document.createElement("div"); fl.className = "list-cell"; fl.textContent = pluralFiles(g.fileCount);
@@ -1093,14 +1192,14 @@
   }
 
   function syncDrawerHero(g) {
-    const poster = document.getElementById("drawer-poster"); poster.innerHTML = "";
+    const poster = document.getElementById("drawer-poster"); poster.replaceChildren();
     poster.style.background = posterGradient(g);
     if (g.coverUrl) {
       const im = document.createElement("img"); im.src = g.coverUrl; im.alt = g.gameName;
       im.onerror = () => { poster.textContent = monogram(g.gameName); };
       poster.appendChild(im);
     } else poster.textContent = monogram(g.gameName);
-    const hSrc = bestHeroSrc(g);
+    const hSrc = safeArtCssUrl(bestHeroSrc(g));
     document.getElementById("drawer-hero-bg").style.backgroundImage = hSrc ? `url("${hSrc}")` : posterGradient(g);
   }
 
@@ -1113,8 +1212,8 @@
     const achCount = document.getElementById("dtab-ach-count");
     const achPanel = document.getElementById("dtab-panel-achievements");
 
-    tagsEl.innerHTML = "";
-    linksEl.innerHTML = "";
+    tagsEl.replaceChildren();
+    linksEl.replaceChildren();
 
     if (store) {
       descEl.textContent = store.short_description || `${g.gameName} (${g.sourceApp || g.sourceKind}).`;
@@ -1141,21 +1240,25 @@
       const totalAch = store.total_achievements || 0;
       achCount.textContent = totalAch ? String(totalAch) : "—";
       if (totalAch && store.achievements && store.achievements.length) {
-        achPanel.innerHTML = `<p class="muted" style="margin-bottom:6px;">${totalAch} achievements listed on Steam (showing highlights):</p>`;
+        const hdr = el("p", "muted", `${totalAch} achievements listed on Steam (showing highlights):`);
+        hdr.style.marginBottom = "6px";
+        achPanel.replaceChildren(hdr);
         store.achievements.forEach((a) => {
           const row = document.createElement("div"); row.className = "ach-row";
-          row.innerHTML = `<span class="ach-dot ${a.unlocked ? "on" : ""}"></span><span></span>`;
-          row.querySelector("span:last-child").textContent = a.name;
+          row.append(
+            el("span", `ach-dot ${a.unlocked ? "on" : ""}`.trim()),
+            el("span", null, a.name),
+          );
           achPanel.appendChild(row);
         });
       } else {
-        achPanel.innerHTML = `<p class="empty">${totalAch ? `${totalAch} Steam achievements available.` : "No achievement data found for this title."}</p>`;
+        achPanel.replaceChildren(el("p", "empty", totalAch ? `${totalAch} Steam achievements available.` : "No achievement data found for this title."));
       }
     } else {
       descEl.textContent = g.note || `${g.gameName} (${g.sourceApp || g.sourceKind}) — ready for snapshots and launching.`;
       specsWrap.classList.add("hidden");
       achCount.textContent = "—";
-      achPanel.innerHTML = `<p class="empty">Link a Steam AppID or launch via Steam to load achievement metadata.</p>`;
+      achPanel.replaceChildren(el("p", "empty", "Link a Steam AppID or launch via Steam to load achievement metadata."));
     }
 
     // "More in Your Library" — local franchise recommendations!
@@ -1169,7 +1272,7 @@
     }).slice(0, 6);
     if (related.length) {
       relWrap.classList.remove("hidden");
-      relHost.innerHTML = "";
+      relHost.replaceChildren();
       related.forEach((r) => {
         const c = document.createElement("div"); c.className = "rel-card";
         c.style.background = posterGradient(r);
@@ -1211,17 +1314,22 @@
     const rootsList = document.getElementById("meta-roots-list");
     if (roots.length > 1) {
       rootsBox.classList.remove("hidden");
-      rootsList.innerHTML = "";
+      rootsList.replaceChildren();
       roots.forEach((r) => {
         const row = document.createElement("div"); row.className = "root-row";
-        row.innerHTML = `<div class="root-meta"><strong>${r.sourceApp}</strong> · ${r.totalFormatted} (${pluralFiles(r.fileCount)})<code></code></div><div class="root-btns"></div>`;
-        row.querySelector("code").textContent = r.path;
-        const btns = row.querySelector(".root-btns");
+        const meta = el("div", "root-meta");
+        meta.append(
+          el("strong", null, r.sourceApp),
+          document.createTextNode(` · ${r.totalFormatted} (${pluralFiles(r.fileCount)})`),
+          el("code", null, r.path),
+        );
+        const btns = el("div", "root-btns");
         const sb = document.createElement("button"); sb.type = "button"; sb.className = "btn-coral"; sb.style.padding = "4px 9px"; sb.style.fontSize = "10.5px"; sb.textContent = "Snap";
         sb.addEventListener("click", () => takeSnapshot({ gameId: r.gameId, gameName: g.gameName, sourceKind: r.sourceKind, path: r.path }));
         const ob = document.createElement("button"); ob.type = "button"; ob.className = "btn-glass-sm"; ob.style.padding = "4px 9px"; ob.style.fontSize = "10.5px"; ob.textContent = "Open";
         ob.addEventListener("click", () => ipc("open_folder", { path: r.path }).catch(() => {}));
         btns.append(sb, ob);
+        row.append(meta, btns);
         rootsList.appendChild(row);
       });
     } else {
@@ -1242,7 +1350,7 @@
     renderStoreMeta(g, null);
     loadedCommunityGameId = null;
     document.getElementById("comm-status").textContent = "Click Refresh or open this tab to browse community saves.";
-    document.getElementById("comm-list").innerHTML = "";
+    document.getElementById("comm-list").replaceChildren();
     const activeDtab = document.querySelector(".dtab.active");
     if (activeDtab && activeDtab.dataset.dtab === "community") loadCommunitySavesForGame(g, true);
     await Promise.all([loadHistory(g), loadSaveFiles(g), loadGameDetails(g)]);
@@ -1272,12 +1380,23 @@
         document.getElementById("dtab-sess-count").textContent = String(sess.length);
         const sp = document.getElementById("dtab-panel-sessions");
         if (!sess.length) {
-          sp.innerHTML = `<p class="empty">No play sessions logged yet. Launch this game with <strong>▶ Play</strong> or <strong>▶ Load &amp; Play</strong> to track session duration.</p>`;
+          const emptyP = el("p", "empty");
+          emptyP.append(
+            document.createTextNode("No play sessions logged yet. Launch this game with "),
+            el("strong", null, "▶ Play"),
+            document.createTextNode(" or "),
+            el("strong", null, "▶ Load & Play"),
+            document.createTextNode(" to track session duration."),
+          );
+          sp.replaceChildren(emptyP);
         } else {
-          sp.innerHTML = "";
+          sp.replaceChildren();
           sess.forEach((s) => {
             const row = document.createElement("div"); row.className = "file-row";
-            row.innerHTML = `<span class="file-name">${s.startedUtc.slice(0, 16).replace("T", " ")} UTC</span><span class="file-meta">${formatDuration(s.durationSeconds)}</span>`;
+            row.append(
+              el("span", "file-name", `${s.startedUtc.slice(0, 16).replace("T", " ")} UTC`),
+              el("span", "file-meta", formatDuration(s.durationSeconds)),
+            );
             sp.appendChild(row);
           });
         }
@@ -1309,19 +1428,25 @@
       const snaps = data.snapshots || [];
       document.getElementById("dtab-snap-count").textContent = String(snaps.length);
       if (!snaps.length) {
-        host.innerHTML = `<p class="empty">No snapshots yet. Click <strong>Snapshot Now</strong> to create checkpoint #1.</p>`;
+        const p = el("p", "empty");
+        p.append(
+          document.createTextNode("No snapshots yet. Click "),
+          el("strong", null, "Snapshot Now"),
+          document.createTextNode(" to create checkpoint #1."),
+        );
+        host.replaceChildren(p);
         return;
       }
-      host.innerHTML = "";
+      host.replaceChildren();
       for (const s of snaps) {
         const card = document.createElement("div"); card.className = "snap-card";
-        card.innerHTML = `
-          <div class="snap-top">
-            <span class="snap-time">${s.created_utc.replace("T", " ").replace("Z", " UTC")}</span>
-            <span class="chip ${s.pinned ? "chip-ok" : ""}">${s.pinned ? "PINNED" : s.tree_hash.slice(0, 8)}</span>
-          </div>
-          <div class="snap-meta">${pluralFiles(s.file_count)} · ${formatBytes(s.total_bytes)} raw · ${s.device}</div>
-        `;
+        const top = el("div", "snap-top");
+        top.append(
+          el("span", "snap-time", s.created_utc.replace("T", " ").replace("Z", " UTC")),
+          el("span", `chip ${s.pinned ? "chip-ok" : ""}`.trim(), s.pinned ? "PINNED" : s.tree_hash.slice(0, 8)),
+        );
+        const meta = el("div", "snap-meta", `${pluralFiles(s.file_count)} · ${formatBytes(s.total_bytes)} raw · ${s.device}`);
+        card.append(top, meta);
         if (s.note) { const n = document.createElement("div"); n.className = "snap-note"; n.textContent = s.note; card.appendChild(n); }
         const actions = document.createElement("div"); actions.className = "snap-actions";
         if (g.canPlay) {
@@ -1350,14 +1475,14 @@
         pb.addEventListener("click", async () => { await ipc("pin", { gameId: g.gameId, snapshotId: s.id, pinned: !s.pinned }); await loadHistory(g); });
         actions.append(rb, pb); card.appendChild(actions); host.appendChild(card);
       }
-    } catch (err) { host.innerHTML = `<p class="empty">Failed to load history: ${err.message}</p>`; }
+    } catch (err) { host.replaceChildren(el("p", "empty", `Failed to load history: ${err.message}`)); }
   }
 
   function renderSaveFilesList(files) {
     const host = document.getElementById("dtab-panel-files");
     document.getElementById("dtab-file-count").textContent = String(files.length);
-    if (!files.length) { host.innerHTML = `<p class="empty">No files found.</p>`; return; }
-    host.innerHTML = "";
+    if (!files.length) { host.replaceChildren(el("p", "empty", "No files found.")); return; }
+    host.replaceChildren();
     for (const f of files) {
       const row = document.createElement("div"); row.className = "file-row";
       const nm = document.createElement("span"); nm.className = "file-name"; nm.textContent = f.name;
@@ -1369,10 +1494,12 @@
 
   async function loadSaveFiles(g) {
     const host = document.getElementById("dtab-panel-files");
-    host.innerHTML = `<p class="muted" style="font-size:12px;">Reading folder…</p>`;
+    const loadingP = el("p", "muted", "Reading folder…");
+    loadingP.style.fontSize = "12px";
+    host.replaceChildren(loadingP);
     try {
       await ipc("game_files", { gameId: g.gameId, path: g.path });
-    } catch (err) { host.innerHTML = `<p class="empty">Could not read folder: ${err.message}</p>`; }
+    } catch (err) { host.replaceChildren(el("p", "empty", `Could not read folder: ${err.message}`)); }
   }
 
   async function takeSnapshot(g) {
@@ -1417,9 +1544,9 @@
       const gdList = document.getElementById("game-dirs-list");
       const dirs = s.gameInstallDirs || [];
       if (!dirs.length) {
-        gdList.innerHTML = `<p class="muted">No extra local folders added yet (Steam &amp; Epic are scanned automatically).</p>`;
+        gdList.replaceChildren(el("p", "muted", "No extra local folders added yet (Steam & Epic are scanned automatically)."));
       } else {
-        gdList.innerHTML = "";
+        gdList.replaceChildren();
         dirs.forEach((d) => {
           const row = document.createElement("div"); row.className = "hidden-row";
           const sp = document.createElement("code"); sp.className = "vault-code"; sp.textContent = d;
@@ -1431,15 +1558,16 @@
 
       const list = document.getElementById("hidden-list");
       const hidden = s.hiddenGames || [];
-      if (!hidden.length) list.innerHTML = `<p class="muted">No hidden folders.</p>`;
+      if (!hidden.length) list.replaceChildren(el("p", "muted", "No hidden folders."));
       else {
-        list.innerHTML = "";
+        list.replaceChildren();
         hidden.forEach((h) => {
           const row = document.createElement("div"); row.className = "hidden-row";
-          row.innerHTML = `<span><strong>${h.gameName}</strong> <span class="muted">· ${h.sourceApp}</span></span>`;
+          const lbl = document.createElement("span");
+          lbl.append(el("strong", null, h.gameName), el("span", "muted", ` · ${h.sourceApp}`));
           const ub = document.createElement("button"); ub.type = "button"; ub.className = "btn-glass-sm"; ub.textContent = "Unhide";
           ub.addEventListener("click", async () => { await ipc("unhide_game", { gameId: h.gameId }); await scan(false); await loadSettings(); });
-          row.appendChild(ub); list.appendChild(row);
+          row.append(lbl, ub); list.appendChild(row);
         });
       }
     } catch (err) { showToast(`Settings error: ${err.message}`); }
@@ -1458,8 +1586,10 @@
       recentSnapshots = data.recentSnapshots || [];
 
       const greetEl = document.getElementById("greeting-text");
-      greetEl.innerHTML = `${greetingPrefix()}, <strong></strong>`;
-      greetEl.querySelector("strong").textContent = data.userName || "Player";
+      greetEl.replaceChildren(
+        document.createTextNode(`${greetingPrefix()}, `),
+        el("strong", null, data.userName || "Player"),
+      );
       document.getElementById("user-avatar").textContent = monogram(data.userName || "S1");
       document.getElementById("rail-count-lib").textContent = String(allGames.length);
       const bk = document.getElementById("rail-count-backed");
@@ -1467,7 +1597,17 @@
       bk.classList.toggle("hidden", !(data.backedUpGames > 0));
       document.getElementById("vault-size-summary").textContent = `${data.vaultBytesFormatted || "0 B"} stored across ${data.backedUpGames || 0} game(s)`;
       document.getElementById("vault-path-full").textContent = data.vaultRoot || "—";
-      document.getElementById("installed-count-text").innerHTML = `Detected <strong>${data.installedCount || 0}</strong> installed Steam/Epic/local games automatically. Add any extra folders containing installed games to scan their <code>.exe</code> and enable <strong>Play</strong> / <strong>Load &amp; Play</strong>.`;
+      document.getElementById("installed-count-text").replaceChildren(
+        document.createTextNode("Detected "),
+        el("strong", null, String(data.installedCount || 0)),
+        document.createTextNode(" installed Steam/Epic/local games automatically. Add any extra folders containing installed games to scan their "),
+        el("code", null, ".exe"),
+        document.createTextNode(" and enable "),
+        el("strong", null, "Play"),
+        document.createTextNode(" / "),
+        el("strong", null, "Load & Play"),
+        document.createTextNode("."),
+      );
       applySidebarCollapsed(Boolean(data.sidebarCollapsed));
 
       renderRightRail();
@@ -1851,6 +1991,16 @@
       if (e.key === "ArrowLeft") { const n = Math.max(1, featuredPool().slice(0, 6).length); advanceHero((heroIndex - 1 + n) % n); }
     }
   });
+
+  const opCancelBtn = document.getElementById("btn-op-cancel");
+  if (opCancelBtn) {
+    opCancelBtn.addEventListener("click", () => {
+      ipc("cancel_op").catch(() => {});
+      activeOps.clear();
+      refreshOpStatusPill();
+      showToast("Cancellation requested…");
+    });
+  }
 
   scan(true).then(async () => {
     try {

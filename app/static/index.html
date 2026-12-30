@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' slotoneart: http://slotoneart.localhost data:; font-src 'self' data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none';" />
   <title>SlotOne — Save Library &amp; Game Hub</title>
   <style>/*__SLOTONE_CSS__*/</style>
 </head>
@@ -68,6 +69,11 @@
         </div>
 
         <div class="topbar-actions">
+          <div id="op-status-pill" class="pill-btn art-pill hidden" role="status" aria-live="polite" title="Background task running">
+            <span class="spin-dot"></span>
+            <span id="op-status-text">Working…</span>
+            <button id="btn-op-cancel" class="btn-glass-sm" type="button" style="padding:2px 8px;font-size:10.5px;margin-left:4px;">Cancel</button>
+          </div>
           <button id="art-status-pill" class="pill-btn art-pill hidden" type="button" title="Artwork cache progress">
             <span class="spin-dot"></span>
             <span id="art-status-text">Art…</span>
