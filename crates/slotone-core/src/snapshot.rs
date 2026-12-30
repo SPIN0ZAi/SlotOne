@@ -84,6 +84,9 @@ pub fn create_snapshot(
         return Ok((latest.clone(), false));
     }
 
+    let last_healthy = existing.iter().find(|s| s.is_healthy());
+    let health_warning = detect_snapshot_health_warning(files.len(), total_bytes, last_healthy);
+
     let now = now_unix_secs();
     let short_hash = &tree_hash[..8];
     let id = format!("{now}-{short_hash}");
@@ -105,10 +108,39 @@ pub fn create_snapshot(
         stored_blob_bytes,
         files,
         tree_hash,
+        health_warning,
     };
 
     vault.write_snapshot(&meta)?;
     Ok((meta, true))
+}
+
+fn detect_snapshot_health_warning(
+    file_count: usize,
+    total_bytes: u64,
+    last_healthy: Option<&SnapshotMeta>,
+) -> Option<String> {
+    if file_count == 0 {
+        return Some("Empty save folder (0 files) — cannot replace last healthy backup".into());
+    }
+    if total_bytes == 0 {
+        return Some("Save files total 0 bytes — cannot replace last healthy backup".into());
+    }
+    if let Some(prev) = last_healthy {
+        if prev.total_bytes >= 1024 && total_bytes.saturating_mul(10) < prev.total_bytes {
+            return Some(format!(
+                "Save shrank sharply ({} -> {} bytes, <10% of last healthy snapshot)",
+                prev.total_bytes, total_bytes
+            ));
+        }
+        if prev.file_count >= 4 && file_count.saturating_mul(4) < prev.file_count {
+            return Some(format!(
+                "File count dropped sharply ({} -> {} files, <25% of last healthy snapshot)",
+                prev.file_count, file_count
+            ));
+        }
+    }
+    None
 }
 
 /// Restore a snapshot to `target_root` (defaults to the recorded `source_root`).

@@ -204,6 +204,9 @@ fn run_cli(args: &[String]) -> Result<(), String> {
                     format_bytes(meta.total_bytes),
                     format_bytes(meta.stored_blob_bytes)
                 );
+                if let Some(ref warn) = meta.health_warning {
+                    eprintln!("WARNING: {warn}");
+                }
             } else {
                 println!(
                     "Unchanged since latest snapshot: {}/{}",
@@ -307,18 +310,25 @@ fn run_cli(args: &[String]) -> Result<(), String> {
             } else {
                 for s in &snaps {
                     let pin = if s.pinned { " [PIN]" } else { "" };
+                    let warn = s
+                        .health_warning
+                        .as_deref()
+                        .or_else(|| (!s.is_healthy()).then_some("Empty or zero-byte snapshot"))
+                        .map(|w| format!(" [UNHEALTHY: {w}]"))
+                        .unwrap_or_default();
                     let note = s
                         .note
                         .as_deref()
                         .map(|n| format!(" — {n}"))
                         .unwrap_or_default();
                     println!(
-                        "{}  {}  {} files  {}{}{}",
+                        "{}  {}  {} files  {}{}{}{}",
                         s.id,
                         s.created_utc,
                         s.file_count,
                         format_bytes(s.total_bytes),
                         pin,
+                        warn,
                         note
                     );
                 }
