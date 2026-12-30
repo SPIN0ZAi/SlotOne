@@ -4,6 +4,9 @@ All notable changes to SlotOne are documented here.
 
 ## Unreleased
 
+### Added (Phase 1 Exit Gate)
+- **Property Tests & Fuzz Harnesses:** Added `crates/slotone-core/tests/proptest_vault.rs` (`proptest` coverage for `normalize_rel_path`, `safe_join`, `validate_vault_id`, `validate_sha256_hex`, snapshot dedup + roundtrip restore, and `Vault::clean` healthy/pinned retention invariants) and standalone `crates/slotone-core/fuzz/` harnesses (`manifest`, `snapshot_meta`, `archive`). Fixed a `proptest`-discovered Windows drive/ADS path-segment escape (`"\u{1}/a:"` / `"sub/C:"`) in `path_safety::normalize_rel_path` and `safe_join`.
+
 ### Fixed (Phase 1 — Vault Safety, Sync Security & CI)
 - **UI Security & Non-Blocking Background IPC:** Removed all `innerHTML` sinks in `app/static/app.js` in favor of text-node DOM construction and sanitized CSS `url(...)` values; added a strict Content-Security-Policy (`default-src 'none'; connect-src 'none'`) in `app/static/index.html`; moved blocking vault/sync/scan/restore/install IPC handlers in `app/src/ui.rs` onto background worker threads with `#op-status-pill` progress and `cancel_op` cooperative cancellation (`sync_vaults_cancellable`, `Vault::verify_cancellable`).
 - **Synced Blob Verification, Pin/Note Propagation & Download Redirect Allowlist:** Synced `.zst` blobs now stream through Zstd decompression and SHA-256 verification before renaming into `blobs/`; added monotonic LWW `pinned_updated_unix` / `note_updated_unix` fields so pin/unpin and note edits propagate across `sync_vaults`; configured `ureq` with `.redirects(0)` and validated every redirect `Location` hop against `is_allowed_download_url` (plus blocked redirects on authenticated Nexus API calls).

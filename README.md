@@ -217,11 +217,12 @@ node --check app/static/app.js
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+cargo check --manifest-path crates/slotone-core/fuzz/Cargo.toml
 cargo build --release
 ```
 
 ### Engineering Guarantees
-- `#![forbid(unsafe_code)]` across the entire `slotone-core` crate
+- `#![forbid(unsafe_code)]` across the entire `slotone-core` crate (verified by `proptest` invariants and `cargo-fuzz` parser harnesses for YAML manifests, `SnapshotMeta` JSON, and save archives)
 - Atomic unique temp-file (`PID + seq`) + `sync_all` + rename writes and advisory OS vault locks (`.slotone.lock`) across every blob, snapshot manifest, telemetry write, and restored file
 - Single-pass SHA-256 + Zstd `put_file` streaming with source size/mtime stability verification (zero TOCTOU blob corruption)
 - Staged atomic folder-swap snapshot restore with SHA-256 pre-verification, stale-file cleanup, and automatic cross-PC user-profile path resolution
