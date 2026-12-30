@@ -240,6 +240,16 @@
       if (selectedGame && selectedGame.gameId === ev.gameId) {
         renderCommunitySaves(selectedGame, ev.result);
       }
+    } else if (ev.type === "game_local_info") {
+      if (selectedGame && selectedGame.gameId === ev.gameId) {
+        const parts = [ev.diskSize, ev.version ? `v${ev.version}` : null].filter(Boolean);
+        document.getElementById("meta-disk-ver").textContent = parts.length ? parts.join(" · ") : (selectedGame.totalFormatted || "—");
+        if (ev.installedUtc) document.getElementById("meta-mtime").textContent = ev.installedUtc.slice(0, 10);
+      }
+    } else if (ev.type === "game_files_done") {
+      if (selectedGame && selectedGame.gameId === ev.gameId) {
+        renderSaveFilesList(ev.files || []);
+      }
     }
   };
 
@@ -1224,7 +1234,10 @@
     document.getElementById("meta-last-played").textContent = g.lastPlayedUnix ? relativeTime(g.lastPlayedUnix) : "Never";
     document.getElementById("meta-disk-ver").textContent = g.hasSave === false ? "Scanning…" : `${g.totalFormatted}`;
     document.getElementById("meta-mtime").textContent = g.lastModifiedUtc ? g.lastModifiedUtc.slice(0, 10) : "—";
+    document.getElementById("meta-path-label").textContent = g.hasSave === false ? "INSTALL FOLDER" : "PRIMARY SAVE PATH";
     document.getElementById("meta-path").textContent = g.path;
+    const isGta = /grand theft auto|gta\s*v|\bgta\b/i.test(g.gameName || "");
+    document.getElementById("btn-comm-gta5").classList.toggle("hidden", !isGta);
 
     renderStoreMeta(g, null);
     loadedCommunityGameId = null;
@@ -1340,21 +1353,25 @@
     } catch (err) { host.innerHTML = `<p class="empty">Failed to load history: ${err.message}</p>`; }
   }
 
+  function renderSaveFilesList(files) {
+    const host = document.getElementById("dtab-panel-files");
+    document.getElementById("dtab-file-count").textContent = String(files.length);
+    if (!files.length) { host.innerHTML = `<p class="empty">No files found.</p>`; return; }
+    host.innerHTML = "";
+    for (const f of files) {
+      const row = document.createElement("div"); row.className = "file-row";
+      const nm = document.createElement("span"); nm.className = "file-name"; nm.textContent = f.name;
+      const mt = document.createElement("span"); mt.className = "file-meta";
+      mt.textContent = `${f.sizeFormatted} · ${f.modifiedUtc ? f.modifiedUtc.slice(0, 10) : "—"}`;
+      row.append(nm, mt); host.appendChild(row);
+    }
+  }
+
   async function loadSaveFiles(g) {
     const host = document.getElementById("dtab-panel-files");
+    host.innerHTML = `<p class="muted" style="font-size:12px;">Reading folder…</p>`;
     try {
-      const data = await ipc("game_files", { path: g.path });
-      const files = data.files || [];
-      document.getElementById("dtab-file-count").textContent = String(files.length);
-      if (!files.length) { host.innerHTML = `<p class="empty">No files found.</p>`; return; }
-      host.innerHTML = "";
-      for (const f of files) {
-        const row = document.createElement("div"); row.className = "file-row";
-        const nm = document.createElement("span"); nm.className = "file-name"; nm.textContent = f.name;
-        const mt = document.createElement("span"); mt.className = "file-meta";
-        mt.textContent = `${f.sizeFormatted} · ${f.modifiedUtc ? f.modifiedUtc.slice(0, 10) : "—"}`;
-        row.append(nm, mt); host.appendChild(row);
-      }
+      await ipc("game_files", { gameId: g.gameId, path: g.path });
     } catch (err) { host.innerHTML = `<p class="empty">Could not read folder: ${err.message}</p>`; }
   }
 
@@ -1549,6 +1566,15 @@
   document.getElementById("btn-comm-gb").addEventListener("click", () => {
     if (!selectedGame) return;
     const url = `https://gamebanana.com/search?_sModelName=Mod&_sOrder=best_match&_sSearchString=${encodeURIComponent(selectedGame.gameName + " save")}`;
+    ipc("open_url", { url }).catch((e) => showToast(e.message));
+  });
+  document.getElementById("btn-comm-ia").addEventListener("click", () => {
+    if (!selectedGame) return;
+    const url = `https://archive.org/search?query=${encodeURIComponent(selectedGame.gameName + " save")}`;
+    ipc("open_url", { url }).catch((e) => showToast(e.message));
+  });
+  document.getElementById("btn-comm-gta5").addEventListener("click", () => {
+    const url = "https://www.gta5-mods.com/misc/tags/savegame";
     ipc("open_url", { url }).catch((e) => showToast(e.message));
   });
 

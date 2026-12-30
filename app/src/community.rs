@@ -84,12 +84,14 @@ pub fn is_allowed_download_url(url: &str) -> bool {
         "codeload.github.com",
         "release-assets.githubusercontent.com",
         "gamebanana.com",
+        "archive.org",
     ];
     if exact.contains(&host.as_str()) {
         return true;
     }
     host.ends_with(".gamebanana.com")
         || host.ends_with(".githubusercontent.com")
+        || host.ends_with(".archive.org")
         || host.ends_with(".nexus-cdn.com")
         || host.ends_with(".nexusmods.com")
 }
@@ -423,6 +425,67 @@ fn search_pcsx2_repo(
     Ok(out)
 }
 
+/// Distinguish genuine downloadable save files from gameplay/UI mods on GameBanana
+/// (e.g. rejects "BetterSaves (Infinite Save Slots)", "Save Anywhere", tutorials, WIPs).
+pub fn is_likely_gamebanana_save_file(model: &str, title: &str, category: &str) -> bool {
+    if !model.eq_ignore_ascii_case("Mod") {
+        return false;
+    }
+    let t = title.to_ascii_lowercase();
+    let c = category.to_ascii_lowercase();
+
+    const REJECT_TERMS: &[&str] = &[
+        "better save",
+        "bettersave",
+        "infinite save",
+        "unlimited save",
+        "save anywhere",
+        "save slot",
+        "save point",
+        "save state mod",
+        "save folder",
+        "editor",
+        "manager",
+        "mover",
+        "portrait",
+        "how to",
+        "tutorial",
+        "multiplier",
+        "plugin",
+        "loader",
+        "patch",
+        "cheat",
+        "trainer",
+    ];
+    if REJECT_TERMS.iter().any(|bad| t.contains(bad)) {
+        return false;
+    }
+
+    const STRONG_SAVE_TERMS: &[&str] = &[
+        "save file",
+        "savefile",
+        "savegame",
+        "save game",
+        "savedata",
+        "save data",
+        "100% save",
+        "100% file",
+        "complete save",
+        "completed save",
+        "starter save",
+        "new game+",
+        "ng+ save",
+        "all unlocked save",
+        "post-game save",
+        "postgame save",
+        "chapter save",
+    ];
+    let cat_is_save = c.contains("save file") || c == "saves" || c == "save data";
+    cat_is_save
+        || STRONG_SAVE_TERMS.iter().any(|good| t.contains(good))
+        || (t.contains("100%") && t.contains("save"))
+}
+
 fn search_gamebanana(game_title: &str) -> Result<Vec<CommunitySaveItem>, String> {
     let agent = http_agent();
     let match_url = format!(
@@ -437,14 +500,10 @@ fn search_gamebanana(game_title: &str) -> Result<Vec<CommunitySaveItem>, String>
     let Some(records) = val.get("_aRecords").and_then(|v| v.as_array()) else {
         return Ok(Vec::new());
     };
-    let Some(best_game) = records
-        .iter()
-        .find(|r| {
-            let nm = r.get("_sName").and_then(|v| v.as_str()).unwrap_or("");
-            titles_match(game_title, nm)
-        })
-        .or_else(|| records.first())
-    else {
+    let Some(best_game) = records.iter().find(|r| {
+        let nm = r.get("_sName").and_then(|v| v.as_str()).unwrap_or("");
+        titles_match(game_title, nm)
+    }) else {
         return Ok(Vec::new());
     };
     let Some(gb_game_id) = best_game.get("_idRow").and_then(|v| v.as_u64()) else {
@@ -479,24 +538,12 @@ fn search_gamebanana(game_title: &str) -> Result<Vec<CommunitySaveItem>, String>
             .get("_sName")
             .and_then(|v| v.as_str())
             .unwrap_or("Save File");
-        let lower = name.to_ascii_lowercase();
         let cat = m
             .get("_aRootCategory")
             .and_then(|c| c.get("_sName"))
             .and_then(|v| v.as_str())
             .unwrap_or("Mod");
-        let lower_cat = cat.to_ascii_lowercase();
-        if !(lower.contains("save")
-            || lower.contains("100%")
-            || lower.contains("unlock")
-            || lower_cat.contains("save"))
-        {
-            continue;
-        }
-        // Skip clearly unrelated save-editing/UI utilities unless explicitly 100%/complete save
-        if (lower.contains("portrait") || lower.contains("mover") || lower.contains("editor"))
-            && !lower.contains("100%")
-        {
+        if !is_likely_gamebanana_save_file(model, name, cat) {
             continue;
         }
         let author = m
@@ -523,9 +570,162 @@ fn search_gamebanana(game_title: &str) -> Result<Vec<CommunitySaveItem>, String>
             gb_item_type: Some(model.to_string()),
             gb_item_id: Some(item_id),
             file_name: None,
-            note: Some("Resolved via GameBanana API v11".into()),
+            note: Some("Verified save-file submission (mods filtered out)".into()),
         });
         if out.len() >= 10 {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+fn is_archive_save_candidate(title: &str) -> bool {
+    let t = title.to_ascii_lowercase();
+    const BAD: &[&str] = &[
+        "repack",
+        "retail",
+        "dvd",
+        "iso",
+        "bios",
+        "youtube",
+        "commercial",
+        "magazine",
+        "demo",
+        "soundtrack",
+        "abandonware",
+        "beta ",
+        "real mod",
+        "gta vi",
+        "gta 6",
+        "pack of all",
+    ];
+    if BAD.iter().any(|b| t.contains(b)) {
+        return false;
+    }
+    t.contains("save") || t.contains("savegame") || t.contains("savedata")
+}
+
+/// Keyless search against Internet Archive (`archive.org`) for genuine PC/console save archives.
+fn search_archive_org(game_title: &str) -> Result<Vec<CommunitySaveItem>, String> {
+    let clean_q: String = game_title
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == ' ' {
+                c
+            } else {
+                ' '
+            }
+        })
+        .collect();
+    let q_trimmed = clean_q.split_whitespace().collect::<Vec<_>>().join(" ");
+    if q_trimmed.len() < 3 {
+        return Ok(Vec::new());
+    }
+    let lucene = format!(
+        "(mediatype:data OR mediatype:software) AND title:(save OR savegame OR savedata) AND title:(\"{q_trimmed}\")"
+    );
+    let url = format!(
+        "https://archive.org/advancedsearch.php?q={}&fl[]=identifier&fl[]=title&fl[]=downloads&fl[]=creator&sort[]=downloads+desc&rows=8&output=json",
+        urlencode_component(&lucene)
+    );
+    let agent = http_agent();
+    let resp = agent
+        .get(&url)
+        .call()
+        .map_err(|e| format!("Archive.org search failed: {e}"))?;
+    let val: Value = resp.into_json().map_err(|e| e.to_string())?;
+    let Some(docs) = val
+        .get("response")
+        .and_then(|r| r.get("docs"))
+        .and_then(|d| d.as_array())
+    else {
+        return Ok(Vec::new());
+    };
+
+    const SAVE_ARCHIVE_EXTS: &[&str] = &[
+        ".zip", ".7z", ".rar", ".sav", ".sl2", ".sl3", ".psu", ".ps2", ".p2s", ".gci", ".mcs",
+        ".mcd",
+    ];
+    let mut out = Vec::new();
+    for doc in docs {
+        let Some(ident) = doc.get("identifier").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let title = doc.get("title").and_then(|v| v.as_str()).unwrap_or(ident);
+        if !is_archive_save_candidate(title) || !titles_match(game_title, title) {
+            continue;
+        }
+        let meta_url = format!(
+            "https://archive.org/metadata/{}",
+            urlencode_component(ident)
+        );
+        let Ok(mresp) = agent.get(&meta_url).call() else {
+            continue;
+        };
+        let Ok(mval) = mresp.into_json::<Value>() else {
+            continue;
+        };
+        let Some(files) = mval.get("files").and_then(|f| f.as_array()) else {
+            continue;
+        };
+        let picked = files.iter().find(|f| {
+            let name = f
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let size = f
+                .get("size")
+                .and_then(|v| {
+                    v.as_u64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+                })
+                .unwrap_or(0);
+            size > 0
+                && size <= 100 * 1024 * 1024
+                && SAVE_ARCHIVE_EXTS.iter().any(|ext| name.ends_with(ext))
+        });
+        let Some(file_obj) = picked else {
+            continue;
+        };
+        let fname = file_obj
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("save.zip");
+        let size = file_obj.get("size").and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+        });
+        let dl_url = format!(
+            "https://archive.org/download/{}/{}",
+            urlencode_component(ident),
+            fname
+                .split('/')
+                .map(urlencode_component)
+                .collect::<Vec<_>>()
+                .join("/")
+        );
+        let author = doc
+            .get("creator")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Internet Archive");
+        let downloads = doc.get("downloads").and_then(|v| v.as_u64());
+        out.push(CommunitySaveItem {
+            id: format!("ia-{ident}"),
+            provider: "Archive.org".into(),
+            title: title.to_string(),
+            author: author.to_string(),
+            category: "Save Archive".into(),
+            size_bytes: size,
+            likes: downloads,
+            page_url: format!("https://archive.org/details/{ident}"),
+            download_url: Some(dl_url),
+            gb_item_type: None,
+            gb_item_id: None,
+            file_name: Some(sanitize_download_filename(fname)),
+            note: Some("Public archive download".into()),
+        });
+        if out.len() >= 6 {
             break;
         }
     }
@@ -614,6 +814,12 @@ pub fn search_community_saves(
         Err(e) => notes.push(format!("GameBanana offline: {e}")),
     }
 
+    providers_checked.push("Archive.org".into());
+    match search_archive_org(game_title) {
+        Ok(found) => items.extend(found),
+        Err(e) => notes.push(format!("Archive.org offline: {e}")),
+    }
+
     CommunitySearchResult {
         query: game_title.to_string(),
         items,
@@ -696,5 +902,46 @@ mod tests {
         let apollo = "| [007: Nightfire](SLUS20579/) | SLUS20579 |\n";
         let ser = parse_apollo_readme_serials(apollo, "007 Nightfire");
         assert_eq!(ser, vec![("SLUS20579".into(), "007: Nightfire".into())]);
+    }
+
+    #[test]
+    fn filters_gamebanana_mods_and_archive_noise() {
+        assert!(!is_likely_gamebanana_save_file(
+            "Mod",
+            "BetterSaves (Infinite Save Slots)",
+            "UI"
+        ));
+        assert!(!is_likely_gamebanana_save_file(
+            "Mod",
+            "Save Anywhere",
+            "Gameplay"
+        ));
+        assert!(!is_likely_gamebanana_save_file(
+            "Tutorial",
+            "How to make different save folders",
+            "Other/Misc"
+        ));
+        assert!(is_likely_gamebanana_save_file(
+            "Mod",
+            "100% Save File / 202 Save File",
+            "Other/Misc"
+        ));
+        assert!(is_likely_gamebanana_save_file(
+            "Mod",
+            "Chapter 3 Post-Boss Progress",
+            "Save Files"
+        ));
+        assert!(is_archive_save_candidate(
+            "Alan Wake II Point of No Return Save"
+        ));
+        assert!(!is_archive_save_candidate(
+            "Silent Hill 2 Enhanced Edition Repack"
+        ));
+        assert!(!is_archive_save_candidate(
+            "GTA V Original DVD Retail Discs PC"
+        ));
+        assert!(is_allowed_download_url(
+            "https://archive.org/download/save-file/GTAV_100.zip"
+        ));
     }
 }

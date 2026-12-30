@@ -505,20 +505,20 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex="0"]:
 .drawer-title-col h2 { margin: 0 0 12px; font-size: 22px; font-weight: 800; line-height: 1.18; color: #fff; }
 .drawer-cta { display: flex; gap: 7px; flex-wrap: wrap; }
 
-.drawer-body { flex: 1; overflow-y: auto; padding: 14px 22px 24px; display: flex; flex-direction: column; gap: 14px; }
-.meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.drawer-body { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 22px 24px; display: flex; flex-direction: column; gap: 14px; }
+.meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; flex-shrink: 0; }
 .meta-box { padding: 10px 12px; border-radius: 14px; background: var(--card); border: 1px solid var(--border); min-width: 0; }
 .meta-span { grid-column: span 2; }
 .meta-k { display: block; font-size: 9.5px; letter-spacing: 1px; color: var(--muted); font-weight: 700; margin-bottom: 3px; }
 .meta-box strong { font-size: 13px; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .meta-box code { font-size: 11.5px; color: var(--muted); word-break: break-all; font-family: "Cascadia Code", Consolas, monospace; }
 
-.drawer-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); padding-bottom: 8px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+.drawer-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); padding: 8px 0; margin-top: -6px; flex-wrap: nowrap; flex-shrink: 0; position: sticky; top: -14px; z-index: 6; background: var(--panel-solid); overflow-x: auto; scrollbar-width: none; }
 .drawer-tabs::-webkit-scrollbar { display: none; }
 .dtab { padding: 6px 10px; border-radius: 999px; border: 1px solid transparent; background: transparent; color: var(--muted); font-size: 11.5px; font-weight: 700; cursor: pointer; white-space: nowrap; flex-shrink: 0; }
 .dtab.active { background: var(--coral); color: #fff; }
 .dtab-count { font-size: 10.5px; margin-left: 3px; opacity: 0.85; }
-.dtab-panel { display: flex; flex-direction: column; gap: 8px; }
+.dtab-panel { display: flex; flex-direction: column; gap: 8px; flex-shrink: 0; }
 
 .snap-card { padding: 12px 14px; border-radius: 14px; background: var(--card); border: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
 .snap-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

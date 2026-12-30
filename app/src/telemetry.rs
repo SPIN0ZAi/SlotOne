@@ -316,6 +316,8 @@ fn capped_dir_size(root: &Path, max_files: usize) -> u64 {
 
 #[cfg(windows)]
 fn read_windows_exe_version(exe: &Path) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     if !exe.is_file() {
         return None;
     }
@@ -323,10 +325,13 @@ fn read_windows_exe_version(exe: &Path) -> Option<String> {
         .args([
             "-NoProfile",
             "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
             "-Command",
             "(Get-Item -LiteralPath $env:SLOTONE_VER_EXE).VersionInfo.FileVersion",
         ])
         .env("SLOTONE_VER_EXE", exe)
+        .creation_flags(CREATE_NO_WINDOW)
         .output()
         .ok()?;
     if !out.status.success() {

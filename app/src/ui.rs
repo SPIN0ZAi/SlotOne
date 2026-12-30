@@ -42,6 +42,8 @@ enum UserEvent {
     EvalScript(String),
 }
 
+type LocalGameInfo = (Option<String>, Option<String>, Option<u64>);
+
 struct UiContext {
     vault: Vault,
     data_root: PathBuf,
@@ -55,6 +57,7 @@ struct UiContext {
     active_sessions: ActiveSessions,
     fetch_gen: Arc<AtomicU64>,
     launch_map: Arc<Mutex<HashMap<String, LaunchTarget>>>,
+    local_info_cache: Arc<Mutex<HashMap<String, LocalGameInfo>>>,
     initial_nxm: Arc<Mutex<Option<String>>>,
     proxy: EventLoopProxy<UserEvent>,
 }
@@ -127,6 +130,7 @@ pub fn run_gui(
         active_sessions,
         fetch_gen: Arc::new(AtomicU64::new(0)),
         launch_map: Arc::new(Mutex::new(HashMap::new())),
+        local_info_cache: Arc::new(Mutex::new(HashMap::new())),
         initial_nxm: Arc::new(Mutex::new(initial_nxm)),
         proxy: proxy.clone(),
     });
@@ -828,11 +832,43 @@ fn handle_ipc(raw: &str, ctx: &UiContext) -> Value {
                 }
                 _ => (None, None),
             };
-            let (disk_size, version, installed_unix) = inspect_local_game_info(
-                install_dir.as_deref(),
-                exe_path.as_deref(),
-                Path::new(&save_path_str),
-            );
+            let cached_local = ctx
+                .local_info_cache
+                .lock()
+                .ok()
+                .and_then(|c| c.get(&gid).cloned());
+
+            let (disk_size, version, installed_unix) = match cached_local {
+                Some(info) => info,
+                None => {
+                    // Never block the UI thread on directory walks or PE FileVersion subprocesses!
+                    let cache_ref = ctx.local_info_cache.clone();
+                    let proxy = ctx.proxy.clone();
+                    let gid_bg = gid.clone();
+                    let save_bg = PathBuf::from(&save_path_str);
+                    thread::spawn(move || {
+                        let (ds, ver, inst) = inspect_local_game_info(
+                            install_dir.as_deref(),
+                            exe_path.as_deref(),
+                            &save_bg,
+                        );
+                        if let Ok(mut guard) = cache_ref.lock() {
+                            guard.insert(gid_bg.clone(), (ds.clone(), ver.clone(), inst));
+                        }
+                        emit_event(
+                            &proxy,
+                            &json!({
+                                "type": "game_local_info",
+                                "gameId": gid_bg,
+                                "diskSize": ds,
+                                "version": ver,
+                                "installedUtc": inst.map(format_unix_utc),
+                            }),
+                        );
+                    });
+                    (None, None, None)
+                }
+            };
 
             let telem = ctx
                 .telemetry
@@ -907,22 +943,15 @@ fn handle_ipc(raw: &str, ctx: &UiContext) -> Value {
                 || url.starts_with("https://www.pcgamingwiki.com/")
                 || url.starts_with("https://gamebanana.com/")
                 || url.starts_with("https://www.nexusmods.com/")
+                || url.starts_with("https://archive.org/")
+                || url.starts_with("https://www.gta5-mods.com/")
                 || url.starts_with("https://github.com/Viren070/")
                 || url.starts_with("https://github.com/bucanero/")
                 || url.starts_with("https://github.com/PokemonHacker1337/");
             if !allowed {
                 return Err("Blocked non-allowlisted URL.".into());
             }
-            let status = if cfg!(windows) {
-                std::process::Command::new("explorer").arg(url).spawn()
-            } else if cfg!(target_os = "macos") {
-                std::process::Command::new("open").arg(url).spawn()
-            } else {
-                std::process::Command::new("xdg-open").arg(url).spawn()
-            };
-            status
-                .map(|_| json!({ "opened": true }))
-                .map_err(|e| e.to_string())
+            open_external_url(url).map(|_| json!({ "opened": true }))
         }
         "pick_exe" => {
             let picked = rfd::FileDialog::new()
@@ -1045,19 +1074,35 @@ fn handle_ipc(raw: &str, ctx: &UiContext) -> Value {
             Ok(json!({ "snapshots": snaps }))
         }
         "game_files" => {
-            let path = msg.get("path").and_then(|v| v.as_str()).unwrap_or("");
-            let items = list_save_files(Path::new(path), 80);
-            let mapped: Vec<Value> = items
-                .into_iter()
-                .map(|(name, size, mt)| {
-                    json!({
-                        "name": name,
-                        "sizeFormatted": format_bytes(size),
-                        "modifiedUtc": mt.map(format_unix_utc),
+            let gid = msg
+                .get("gameId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let path = msg
+                .get("path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let proxy = ctx.proxy.clone();
+            thread::spawn(move || {
+                let items = list_save_files(Path::new(&path), 80);
+                let mapped: Vec<Value> = items
+                    .into_iter()
+                    .map(|(name, size, mt)| {
+                        json!({
+                            "name": name,
+                            "sizeFormatted": format_bytes(size),
+                            "modifiedUtc": mt.map(format_unix_utc),
+                        })
                     })
-                })
-                .collect();
-            Ok(json!({ "files": mapped }))
+                    .collect();
+                emit_event(
+                    &proxy,
+                    &json!({ "type": "game_files_done", "gameId": gid, "files": mapped }),
+                );
+            });
+            Ok(json!({ "started": true }))
         }
         "open_folder" => {
             let raw_path = msg.get("path").and_then(|v| v.as_str()).unwrap_or("");
@@ -1579,6 +1624,46 @@ fn emit_event(proxy: &EventLoopProxy<UserEvent>, payload: &Value) {
     let enc = serde_json::to_string(payload).unwrap_or_default();
     let script = format!("window.__slotoneEvent && window.__slotoneEvent({enc});");
     let _ = proxy.send_event(UserEvent::EvalScript(script));
+}
+
+/// Launch an HTTPS URL safely in the user's default browser without `explorer.exe`
+/// splitting on commas (`,`) or mangling query strings (`&`).
+fn open_external_url(url: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                "Start-Process -FilePath $env:SLOTONE_OPEN_URL",
+            ])
+            .env("SLOTONE_OPEN_URL", url)
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(url)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(url)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
 }
 
 fn open_in_file_manager(dir: &Path) -> Result<(), String> {
