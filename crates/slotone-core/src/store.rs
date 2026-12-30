@@ -10,7 +10,8 @@ use sha2::{Digest, Sha256};
 
 use crate::error::{Result, SlotOneError, io_err};
 use crate::path_safety::{
-    format_unix_utc, normalize_rel_path, now_unix_secs, validate_sha256_hex, validate_vault_id,
+    current_device_name, format_unix_utc, normalize_rel_path, now_unix_secs, validate_sha256_hex,
+    validate_vault_id,
 };
 
 pub const VAULT_VERSION: u32 = 1;
@@ -113,6 +114,23 @@ pub struct CleanReport {
     pub bytes_reclaimed: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DeletionTombstone {
+    pub game_id: String,
+    pub snapshot_id: String,
+    pub deleted_unix: u64,
+    pub device: String,
+}
+
+impl DeletionTombstone {
+    /// Validate that tombstone IDs are single-component safe identifiers.
+    pub fn validate(&self) -> Result<()> {
+        validate_vault_id(&self.game_id)?;
+        validate_vault_id(&self.snapshot_id)?;
+        Ok(())
+    }
+}
+
 /// Content-addressed, Zstd-compressed snapshot vault ("Git for saves").
 ///
 /// Layout:
@@ -121,6 +139,7 @@ pub struct CleanReport {
 ///   vault.json
 ///   blobs/<2-char-prefix>/<sha256>.zst
 ///   snapshots/<game_id>/<snapshot_id>.json
+///   tombstones/<game_id>.json
 /// ```
 ///
 /// Addresses Ludusavi #317 (solid/compressed dedup storage), #253 & #269 (safe retention/GC).
@@ -155,6 +174,15 @@ impl Vault {
 
     pub fn snapshots_dir(&self) -> PathBuf {
         self.root.join("snapshots")
+    }
+
+    pub fn tombstones_dir(&self) -> PathBuf {
+        self.root.join("tombstones")
+    }
+
+    pub fn try_game_tombstones_path(&self, game_id: &str) -> Result<PathBuf> {
+        let valid = validate_vault_id(game_id)?;
+        Ok(self.tombstones_dir().join(format!("{valid}.json")))
     }
 
     pub fn game_snapshots_dir(&self, game_id: &str) -> PathBuf {
@@ -374,6 +402,110 @@ impl Vault {
         Ok(meta)
     }
 
+    /// Delete one validated snapshot manifest JSON file if it exists, returning whether it was removed.
+    pub fn remove_snapshot_file(&self, game_id: &str, snapshot_id: &str) -> Result<bool> {
+        let dir = self.try_game_snapshots_dir(game_id)?;
+        let valid_sid = validate_vault_id(snapshot_id)?;
+        let path = dir.join(format!("{valid_sid}.json"));
+        if path.exists() {
+            fs::remove_file(&path).map_err(|e| io_err(&path, e))?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    /// Load deletion tombstones for a single validated game ID, keyed by `snapshot_id`.
+    pub fn load_game_tombstones(
+        &self,
+        game_id: &str,
+    ) -> Result<BTreeMap<String, DeletionTombstone>> {
+        let valid_gid = validate_vault_id(game_id)?;
+        let path = self.try_game_tombstones_path(valid_gid)?;
+        if !path.exists() {
+            return Ok(BTreeMap::new());
+        }
+        let raw = fs::read_to_string(&path).map_err(|e| io_err(&path, e))?;
+        let entries: Vec<DeletionTombstone> = serde_json::from_str(&raw)?;
+        let mut map = BTreeMap::new();
+        for entry in entries {
+            entry.validate()?;
+            if entry.game_id != valid_gid {
+                return Err(SlotOneError::UnsafePath(format!(
+                    "tombstone identity mismatch in '{}': expected {valid_gid}, found {}",
+                    path.display(),
+                    entry.game_id
+                )));
+            }
+            let replace = map
+                .get(&entry.snapshot_id)
+                .is_none_or(|prev: &DeletionTombstone| entry.deleted_unix > prev.deleted_unix);
+            if replace {
+                map.insert(entry.snapshot_id.clone(), entry);
+            }
+        }
+        Ok(map)
+    }
+
+    /// Load and validate all per-game deletion tombstones in the vault.
+    pub fn load_all_tombstones(
+        &self,
+    ) -> Result<BTreeMap<String, BTreeMap<String, DeletionTombstone>>> {
+        let mut all = BTreeMap::new();
+        let dir = self.tombstones_dir();
+        if !dir.exists() {
+            return Ok(all);
+        }
+        for entry in fs::read_dir(&dir).map_err(|e| io_err(&dir, e))? {
+            let entry = entry.map_err(|e| io_err(&dir, e))?;
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("json") {
+                let stem = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .ok_or_else(|| SlotOneError::UnsafePath(path.display().to_string()))?;
+                let gid = validate_vault_id(stem)?;
+                let map = self.load_game_tombstones(gid)?;
+                all.insert(gid.to_string(), map);
+            }
+        }
+        Ok(all)
+    }
+
+    /// Union-merge incoming deletion tombstones for `game_id` and persist atomically when changed.
+    pub fn merge_game_tombstones(
+        &self,
+        game_id: &str,
+        incoming: &BTreeMap<String, DeletionTombstone>,
+    ) -> Result<bool> {
+        let valid_gid = validate_vault_id(game_id)?;
+        let mut merged = self.load_game_tombstones(valid_gid)?;
+        let mut changed = false;
+        for (sid, entry) in incoming {
+            entry.validate()?;
+            if entry.game_id != valid_gid || entry.snapshot_id != *sid {
+                return Err(SlotOneError::UnsafePath(format!(
+                    "tombstone identity mismatch for {valid_gid}/{sid}"
+                )));
+            }
+            let replace = merged
+                .get(sid)
+                .is_none_or(|prev| entry.deleted_unix > prev.deleted_unix);
+            if replace {
+                merged.insert(sid.clone(), entry.clone());
+                changed = true;
+            }
+        }
+        if changed {
+            let dir = self.tombstones_dir();
+            fs::create_dir_all(&dir).map_err(|e| io_err(&dir, e))?;
+            let list: Vec<&DeletionTombstone> = merged.values().collect();
+            let path = self.try_game_tombstones_path(valid_gid)?;
+            atomic_write_json(&path, &list)?;
+        }
+        Ok(changed)
+    }
+
     /// Deep integrity check: verifies every snapshot's referenced blobs exist and decompress
     /// to their recorded SHA-256 hash.
     pub fn verify(&self) -> Result<VerifyReport> {
@@ -443,11 +575,14 @@ impl Vault {
         let effective_keep = keep_last.max(1);
         let mut snapshots_pruned = 0usize;
         let mut live_blobs: BTreeSet<String> = BTreeSet::new();
+        let now = now_unix_secs();
+        let device = current_device_name();
 
         for gid in self.list_game_ids()? {
             let snaps = self.list_snapshots(&gid)?;
             let mut healthy_kept = 0usize;
             let mut unhealthy_kept = 0usize;
+            let mut pruned_tombstones = BTreeMap::new();
             for snap in &snaps {
                 let keep = if snap.pinned {
                     true
@@ -469,53 +604,72 @@ impl Vault {
                     for f in &snap.files {
                         live_blobs.insert(f.sha256.clone());
                     }
-                } else {
-                    let path = self
-                        .try_game_snapshots_dir(&gid)?
-                        .join(format!("{}.json", snap.id));
-                    if path.exists() {
-                        fs::remove_file(&path).map_err(|e| io_err(&path, e))?;
-                        snapshots_pruned += 1;
-                    }
+                } else if self.remove_snapshot_file(&gid, &snap.id)? {
+                    snapshots_pruned += 1;
+                    pruned_tombstones.insert(
+                        snap.id.clone(),
+                        DeletionTombstone {
+                            game_id: gid.clone(),
+                            snapshot_id: snap.id.clone(),
+                            deleted_unix: now,
+                            device: device.clone(),
+                        },
+                    );
                 }
+            }
+            if !pruned_tombstones.is_empty() {
+                self.merge_game_tombstones(&gid, &pruned_tombstones)?;
             }
         }
 
-        let mut blobs_removed = 0usize;
-        let mut bytes_reclaimed = 0u64;
-        let blobs_root = self.blobs_dir();
-        if blobs_root.exists() {
-            for prefix_entry in fs::read_dir(&blobs_root).map_err(|e| io_err(&blobs_root, e))? {
-                let prefix_entry = prefix_entry.map_err(|e| io_err(&blobs_root, e))?;
-                let prefix_path = prefix_entry.path();
-                if !prefix_path.is_dir() {
-                    continue;
-                }
-                for blob_entry in fs::read_dir(&prefix_path).map_err(|e| io_err(&prefix_path, e))? {
-                    let blob_entry = blob_entry.map_err(|e| io_err(&prefix_path, e))?;
-                    let bp = blob_entry.path();
-                    if bp.extension().and_then(|e| e.to_str()) != Some("zst") {
-                        continue;
-                    }
-                    let stem = bp
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    if !live_blobs.contains(&stem) {
-                        let len = fs::metadata(&bp).map(|m| m.len()).unwrap_or(0);
-                        fs::remove_file(&bp).map_err(|e| io_err(&bp, e))?;
-                        blobs_removed += 1;
-                        bytes_reclaimed += len;
-                    }
-                }
-            }
-        }
+        let (blobs_removed, bytes_reclaimed) = self.gc_unreferenced_blobs(&live_blobs, None)?;
 
         Ok(CleanReport {
             snapshots_pruned,
             blobs_removed,
             bytes_reclaimed,
         })
+    }
+
+    /// Garbage-collect `.zst` blobs not present in `live_blobs`.
+    /// When `only_candidates` is `Some`, only removes unreferenced blobs whose hash is in that set.
+    pub fn gc_unreferenced_blobs(
+        &self,
+        live_blobs: &BTreeSet<String>,
+        only_candidates: Option<&BTreeSet<String>>,
+    ) -> Result<(usize, u64)> {
+        let mut blobs_removed = 0usize;
+        let mut bytes_reclaimed = 0u64;
+        let blobs_root = self.blobs_dir();
+        if !blobs_root.exists() {
+            return Ok((0, 0));
+        }
+        for prefix_entry in fs::read_dir(&blobs_root).map_err(|e| io_err(&blobs_root, e))? {
+            let prefix_entry = prefix_entry.map_err(|e| io_err(&blobs_root, e))?;
+            let prefix_path = prefix_entry.path();
+            if !prefix_path.is_dir() {
+                continue;
+            }
+            for blob_entry in fs::read_dir(&prefix_path).map_err(|e| io_err(&prefix_path, e))? {
+                let blob_entry = blob_entry.map_err(|e| io_err(&prefix_path, e))?;
+                let bp = blob_entry.path();
+                if bp.extension().and_then(|e| e.to_str()) != Some("zst") {
+                    continue;
+                }
+                let stem = bp
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let is_candidate = only_candidates.is_none_or(|c| c.contains(&stem));
+                if is_candidate && !live_blobs.contains(&stem) {
+                    let len = fs::metadata(&bp).map(|m| m.len()).unwrap_or(0);
+                    fs::remove_file(&bp).map_err(|e| io_err(&bp, e))?;
+                    blobs_removed += 1;
+                    bytes_reclaimed += len;
+                }
+            }
+        }
+        Ok((blobs_removed, bytes_reclaimed))
     }
 
     pub fn load_config(&self) -> Result<VaultConfig> {

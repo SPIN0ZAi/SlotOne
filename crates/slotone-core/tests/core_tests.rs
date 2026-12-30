@@ -861,3 +861,112 @@ fn sync_rejects_tampered_remote_ids_and_hashes() {
     assert!(local.try_blob_path("../evil").is_err());
     assert!(create_snapshot(&local, "../evil", "Evil", "custom", tmp.path(), None, true).is_err());
 }
+
+/// Phase 1, Bug 3: Pruning old unpinned snapshots via `Vault::clean` must record
+/// deletion tombstones so subsequent `sync_vaults` calls do NOT resurrect deleted snapshots
+/// from peer vaults (and propagate deletions to unpinned peer copies while sparing pinned ones).
+#[test]
+fn clean_tombstones_prevent_sync_resurrection() {
+    let tmp = tempdir().unwrap();
+    let save_dir = tmp.path().join("save_dir");
+    fs::create_dir_all(&save_dir).unwrap();
+
+    let vault_a = Vault::open(tmp.path().join("vault_a")).unwrap();
+    let vault_b = Vault::open(tmp.path().join("vault_b")).unwrap();
+
+    // Create 3 distinct snapshots on vault_a
+    fs::write(save_dir.join("slot.sav"), b"v1").unwrap();
+    let (s1, _) = create_snapshot(&vault_a, "rpg", "RPG", "custom", &save_dir, None, true).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+
+    fs::write(save_dir.join("slot.sav"), b"v2").unwrap();
+    let (s2, _) = create_snapshot(&vault_a, "rpg", "RPG", "custom", &save_dir, None, true).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+
+    fs::write(save_dir.join("slot.sav"), b"v3").unwrap();
+    let (s3, _) = create_snapshot(&vault_a, "rpg", "RPG", "custom", &save_dir, None, true).unwrap();
+
+    // Initial sync: vault_b receives S1, S2, S3
+    let r1 = sync_vaults(&vault_a, &vault_b).unwrap();
+    assert_eq!(r1.pushed_snapshots, 3);
+    assert_eq!(vault_b.list_snapshots("rpg").unwrap().len(), 3);
+
+    // Case A: Prune S1 and S2 on vault_a -> after sync, vault_a keeps only S3 and vault_b drops unpinned S1/S2
+    vault_a.clean(1).unwrap();
+    assert_eq!(vault_a.list_snapshots("rpg").unwrap().len(), 1);
+    assert_eq!(vault_a.list_snapshots("rpg").unwrap()[0].id, s3.id);
+
+    let r2 = sync_vaults(&vault_a, &vault_b).unwrap();
+    assert_eq!(r2.pulled_snapshots, 0);
+    let a_after: Vec<String> = vault_a
+        .list_snapshots("rpg")
+        .unwrap()
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    let b_after: Vec<String> = vault_b
+        .list_snapshots("rpg")
+        .unwrap()
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    assert_eq!(a_after, vec![s3.id.clone()]);
+    assert_eq!(b_after, vec![s3.id.clone()]);
+    assert!(!vault_b.blob_index().contains_key(&s1.files[0].sha256));
+    assert!(!vault_b.blob_index().contains_key(&s2.files[0].sha256));
+    assert!(vault_a.verify().unwrap().ok);
+    assert!(vault_b.verify().unwrap().ok);
+
+    // Case B: Peer pins S3, primary creates S4 & cleans down to 1 -> peer keeps pinned S3 safely
+    vault_b.toggle_pin("rpg", &s3.id, true).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    fs::write(save_dir.join("slot.sav"), b"v4").unwrap();
+    let (s4, _) = create_snapshot(&vault_a, "rpg", "RPG", "custom", &save_dir, None, true).unwrap();
+    vault_a.clean(1).unwrap();
+    assert_eq!(
+        vault_a
+            .list_snapshots("rpg")
+            .unwrap()
+            .into_iter()
+            .map(|s| s.id)
+            .collect::<Vec<_>>(),
+        vec![s4.id.clone()]
+    );
+
+    let _r3 = sync_vaults(&vault_a, &vault_b).unwrap();
+    let b_pinned_preserved: Vec<String> = vault_b
+        .list_snapshots("rpg")
+        .unwrap()
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    assert!(b_pinned_preserved.contains(&s3.id));
+    assert!(b_pinned_preserved.contains(&s4.id));
+    assert_eq!(
+        vault_a
+            .list_snapshots("rpg")
+            .unwrap()
+            .into_iter()
+            .map(|s| s.id)
+            .collect::<Vec<_>>(),
+        vec![s4.id]
+    );
+    assert!(vault_a.verify().unwrap().ok);
+    assert!(vault_b.verify().unwrap().ok);
+
+    // Case C: Tampered tombstone ID fails before mutating local vault
+    let tomb_dir = vault_b.root().join("tombstones");
+    fs::create_dir_all(&tomb_dir).unwrap();
+    fs::write(
+        tomb_dir.join("rpg.json"),
+        serde_json::json!([{
+            "game_id": "../evil",
+            "snapshot_id": "bad",
+            "deleted_unix": 1_700_000_000u64,
+            "device": "EVIL"
+        }])
+        .to_string(),
+    )
+    .unwrap();
+    assert!(sync_vaults(&vault_a, &vault_b).is_err());
+}

@@ -35,5 +35,7 @@ pub use rescue::{
 pub use snapshot::{
     RestoreReport, SnapshotDiff, create_snapshot, diff_snapshots, restore_snapshot,
 };
-pub use store::{CleanReport, FileEntry, SnapshotMeta, Vault, VaultConfig, VerifyReport};
+pub use store::{
+    CleanReport, DeletionTombstone, FileEntry, SnapshotMeta, Vault, VaultConfig, VerifyReport,
+};
 pub use sync::{SyncConflict, SyncReport, sync_vaults};
