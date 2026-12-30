@@ -92,6 +92,11 @@
           <h3>Formatting Windows? Move every save in one click.</h3>
           <p>Export every save, favorite, playtime log &amp; custom folder into one portable SHA-256 verified ZIP64 archive. On a fresh Windows install—even with a brand-new username—SlotOne previews every destination, recreates every missing path automatically, blocks Zip-Slip traversal, and restores everything cleanly.</p>
         </article>
+        <article class="card wide">
+          <span class="badge plum">Smart Save Installer &amp; Hub</span>
+          <h3>Drop any <code>.zip</code>, <code>.7z</code>, or <code>.rar</code> — or browse community saves.</h3>
+          <p>Strips random wrapper folders, ignores README clutter, blocks executables/scripts, remaps foreign profile IDs, warns on checksum-bound titles, and backs up your current save with 1-click Undo. Pulls cleanly from GameBanana API v11, NX_Saves, Apollo DB &amp; PCSX2 repos, plus an optional per-user Nexus Mods <code>nxm://</code> handler.</p>
+        </article>
       </div>
     </section>
 
@@ -176,6 +181,7 @@ slotone restore my-game &lt;snapshot_id&gt;
 slotone sync "D:\Synced\SlotOneVault"
 slotone export-pc "E:\SlotOne-PC-Rescue.zip"
 slotone import-pc "E:\SlotOne-PC-Rescue.zip"
+slotone install-save "100_percent_save.7z" --dry-run
 slotone verify</code></pre>
       </div>
     </section>

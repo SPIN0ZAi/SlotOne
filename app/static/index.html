@@ -72,6 +72,9 @@
             <span class="spin-dot"></span>
             <span id="art-status-text">Art…</span>
           </button>
+          <button id="btn-install-open" class="pill-btn install-pill" type="button" title="Drop or pick a .zip, .7z, .rar, or save folder to auto-install">
+            Install Save
+          </button>
           <button id="btn-rescue-open" class="pill-btn rescue-pill" type="button" title="Formatting or moving to a new PC? One-click ZIP backup & restore!">
             PC Rescue
           </button>
@@ -237,8 +240,8 @@
             <p class="hero-desc">Pack <strong>every save, favorite, playtime log &amp; custom folder</strong> into one portable, SHA-256 verified ZIP64 archive — then restore every path automatically on a fresh install in <strong>one click</strong>, even if your Windows username changed.</p>
           </div>
           <div class="rescue-hero-actions">
-            <button id="btn-rescue-export-inline" class="btn-white" type="button">Backup Whole PC (.zip)</button>
-            <button id="btn-rescue-import-inline" class="btn-glass-sm" type="button">Restore on New PC…</button>
+            <button class="btn-white js-rescue-export" type="button">Backup Whole PC (.zip)</button>
+            <button class="btn-glass-sm js-rescue-import" type="button">Restore on New PC…</button>
           </div>
         </div>
         <div class="health-grid">
@@ -291,8 +294,8 @@
             <p class="hero-desc">Pack <strong>every save, favorite, playtime log &amp; custom folder</strong> into one portable, SHA-256 verified ZIP64 archive — then restore every path automatically on a fresh install in <strong>one click</strong>, even if your Windows username changed.</p>
           </div>
           <div class="rescue-hero-actions">
-            <button id="btn-rescue-export-inline" class="btn-white" type="button">Backup Whole PC (.zip)</button>
-            <button id="btn-rescue-import-inline" class="btn-glass-sm" type="button">Restore on New PC…</button>
+            <button class="btn-white js-rescue-export" type="button">Backup Whole PC (.zip)</button>
+            <button class="btn-glass-sm js-rescue-import" type="button">Restore on New PC…</button>
           </div>
         </div>
         <div class="health-grid">
@@ -314,6 +317,17 @@
               <button id="btn-refresh-art" class="btn-glass-sm" type="button">Re-fetch All Art</button>
             </div>
             <div id="sgdb-status" class="health-result hidden"></div>
+          </div>
+
+          <div class="glass-card settings-wide">
+            <h2>Community Downloads &amp; Nexus Mods (<code>nxm://</code>)</h2>
+            <p class="muted"><strong>GameBanana</strong>, <strong>NX_Saves</strong>, and <strong>Apollo DB</strong> work out of the box with zero keys. To catch <em>Mod Manager Download</em> (<code>nxm://</code>) links directly from Nexus Mods (including free accounts!), paste your personal API key below and opt into the per-user handler (no admin needed). Stored strictly locally in <code>settings.json</code>.</p>
+            <div class="key-row">
+              <input id="nexus-key-input" type="password" class="text-input" placeholder="Paste Nexus Mods personal API key (optional)…" />
+              <button id="btn-save-nexus" class="btn-coral" type="button">Save Key</button>
+              <button id="btn-toggle-nxm" class="btn-glass-sm" type="button">Register nxm:// Handler</button>
+            </div>
+            <div id="nexus-status" class="health-result hidden"></div>
           </div>
 
           <div class="glass-card settings-wide">
@@ -402,6 +416,7 @@
       <div class="drawer-tabs" role="tablist">
         <button class="dtab active" data-dtab="overview" type="button">Overview</button>
         <button class="dtab" data-dtab="snapshots" type="button">Saves <span id="dtab-snap-count" class="dtab-count">0</span></button>
+        <button class="dtab" data-dtab="community" type="button">Community</button>
         <button class="dtab" data-dtab="sessions" type="button">Sessions <span id="dtab-sess-count" class="dtab-count">0</span></button>
         <button class="dtab" data-dtab="achievements" type="button">Achievements <span id="dtab-ach-count" class="dtab-count">—</span></button>
         <button class="dtab" data-dtab="files" type="button">Files <span id="dtab-file-count" class="dtab-count">0</span></button>
@@ -421,6 +436,16 @@
         </div>
       </div>
       <div id="dtab-panel-snapshots" class="dtab-panel hidden"></div>
+      <div id="dtab-panel-community" class="dtab-panel hidden">
+        <div class="comm-toolbar">
+          <button id="btn-comm-drop" class="btn-coral" type="button" style="padding:6px 12px;font-size:12px;">Drop / Pick Save File…</button>
+          <button id="btn-comm-refresh" class="btn-glass-sm" type="button" style="padding:6px 11px;font-size:12px;">Refresh</button>
+          <button id="btn-comm-nexus" class="btn-glass-sm" type="button" style="padding:6px 11px;font-size:12px;">Nexus Mods ↗</button>
+          <button id="btn-comm-gb" class="btn-glass-sm" type="button" style="padding:6px 11px;font-size:12px;">GameBanana ↗</button>
+        </div>
+        <div id="comm-status" class="muted" style="font-size:12px;margin:8px 0;"></div>
+        <div id="comm-list" class="comm-list"></div>
+      </div>
       <div id="dtab-panel-sessions" class="dtab-panel hidden"></div>
       <div id="dtab-panel-achievements" class="dtab-panel hidden"></div>
       <div id="dtab-panel-files" class="dtab-panel hidden"></div>
@@ -521,6 +546,65 @@
     <div id="rescue-done-box" class="rescue-done hidden"></div>
     <canvas id="confetti-canvas" class="confetti-canvas hidden" aria-hidden="true"></canvas>
   </dialog>
+
+  <!-- Smart Save Installer Modal (Phase 1/2/3) -->
+  <dialog id="install-save-dialog" class="dialog rescue-dialog install-dialog" aria-labelledby="install-dialog-title">
+    <div class="rescue-modal-head">
+      <div>
+        <span class="hero-pill">SMART SAVE INSTALLER</span>
+        <h2 id="install-dialog-title">Drop &amp; Apply Any Save</h2>
+      </div>
+      <button id="btn-install-close" class="drawer-close" style="position:static" type="button" aria-label="Close">✕</button>
+    </div>
+    <p class="muted" style="margin-top:0">Supports <code>.zip</code>, <code>.7z</code>, <code>.rar</code>, raw save files, and folders. Automatically strips wrapper folders, blocks executables, remaps profile IDs, and backs up your existing save first.</p>
+
+    <div class="install-dropzone" id="install-dropzone">
+      <div class="install-dz-title">Drag &amp; drop a save archive or folder anywhere on SlotOne</div>
+      <div class="install-dz-btns">
+        <button id="btn-install-pick-file" class="btn-coral" type="button">Choose Archive / File…</button>
+        <button id="btn-install-pick-folder" class="btn-glass-sm" type="button">Choose Folder…</button>
+      </div>
+    </div>
+
+    <div id="install-busy" class="rescue-progress hidden">
+      <div class="rescue-progress-top">
+        <strong id="install-busy-label">Inspecting archive…</strong>
+      </div>
+      <div class="rescue-bar"><div class="rescue-bar-fill install-indeterminate"></div></div>
+    </div>
+
+    <div id="install-alerts" class="install-alerts"></div>
+
+    <div id="install-preview-box" class="rescue-preview hidden">
+      <div class="rescue-summary" id="install-summary"></div>
+      <label class="field" style="margin-bottom:8px;">
+        <span>Install Into Game Save Folder</span>
+        <select id="install-target-select" class="select-pill" style="width:100%;padding:9px 12px;"></select>
+      </label>
+      <div id="install-reasons" class="install-chips"></div>
+      <div id="install-dest-path" class="install-dest"></div>
+      <div class="rescue-preview-list" id="install-file-list"></div>
+      <label class="install-check">
+        <input id="install-safety-check" type="checkbox" checked />
+        <span>Back up my existing save into the Vault first (recommended — 1-click undo)</span>
+      </label>
+      <div class="dialog-actions">
+        <button id="btn-install-cancel" class="btn-glass-sm" type="button">Cancel</button>
+        <button id="btn-install-confirm" class="btn-coral" type="button">Backup &amp; Apply Save</button>
+      </div>
+    </div>
+
+    <div id="install-done-box" class="rescue-done hidden"></div>
+  </dialog>
+
+  <!-- Window-wide Native Drag & Drop Overlay -->
+  <div id="drop-overlay" class="drop-overlay hidden" aria-hidden="true">
+    <div class="drop-overlay-card">
+      <span class="hero-pill">DROP TO INSPECT</span>
+      <h2>Release to Smart-Match Your Save</h2>
+      <p class="muted">We'll strip junk folders, scan for executables, preview every path, and back up your current save before writing anything.</p>
+    </div>
+  </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 

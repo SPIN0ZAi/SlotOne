@@ -1,4 +1,6 @@
 mod artwork;
+mod community;
+mod nxm;
 mod telemetry;
 mod ui;
 
@@ -6,9 +8,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use slotone_core::{
-    CustomGamesFile, Vault, create_snapshot, diff_snapshots, export_rescue_pack, format_bytes,
-    inspect_rescue_pack, make_custom_game, parse_ludusavi_manifest_yaml, restore_rescue_pack,
-    restore_snapshot, scan_all, sync_vaults,
+    CustomGamesFile, Vault, apply_save_install, create_snapshot, diff_snapshots,
+    export_rescue_pack, format_bytes, inspect_rescue_pack, inspect_save_install, make_custom_game,
+    parse_ludusavi_manifest_yaml, restore_rescue_pack, restore_snapshot, scan_all, sync_vaults,
 };
 
 fn default_data_root() -> PathBuf {
@@ -80,6 +82,9 @@ USAGE:
   slotone export-pc <out.zip> [--json]        Pack every discovered save + favorites into a portable ZIP
   slotone import-pc <in.zip> [--dry-run] [--json]
                                               Preview or restore a PC Rescue ZIP onto this machine
+  slotone install-save <file_or_dir> [--game <id>] [--dry-run] [--no-safety] [--json]
+                                              Smart-match & install a .zip/.7z/.rar/folder save pack
+  slotone nxm <nxm://...>                     Open SlotOne to inspect & install a Nexus Mods link
   slotone --help | -h                         Show this help
 ",
         env!("CARGO_PKG_VERSION")
@@ -93,7 +98,27 @@ fn main() {
             .map(PathBuf::from)
             .unwrap_or_else(default_vault_dir);
         let custom_path = default_custom_games_path();
-        if let Err(e) = ui::run_gui(vault_dir, custom_path) {
+        if let Err(e) = ui::run_gui(vault_dir, custom_path, None) {
+            eprintln!("SlotOne UI error: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if args[0] == "nxm" && args.len() >= 2 {
+        let vault_dir = default_vault_dir();
+        let custom_path = default_custom_games_path();
+        if let Err(e) = ui::run_gui(vault_dir, custom_path, Some(args[1].clone())) {
+            eprintln!("SlotOne UI error: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if args[0].starts_with("nxm://") {
+        let vault_dir = default_vault_dir();
+        let custom_path = default_custom_games_path();
+        if let Err(e) = ui::run_gui(vault_dir, custom_path, Some(args[0].clone())) {
             eprintln!("SlotOne UI error: {e}");
             std::process::exit(1);
         }
@@ -624,6 +649,90 @@ fn run_cli(args: &[String]) -> Result<(), String> {
                         rep.safety_snapshots,
                         rep.checksum_errors.len()
                     );
+                }
+            }
+            Ok(())
+        }
+        "install-save" => {
+            if args.len() < 2 {
+                return Err(
+                    "Usage: slotone install-save <file_or_dir> [--game <id>] [--dry-run] [--no-safety] [--json]"
+                        .into(),
+                );
+            }
+            let source = Path::new(&args[1]);
+            let target_id = parse_flag_value(args, "--game");
+            let custom = CustomGamesFile::load(&custom_path).map_err(|e| e.to_string())?;
+            let saves = scan_all(&custom, &[], None, false);
+            if has_flag(args, "--dry-run") {
+                let preview = inspect_save_install(source, &saves, target_id.as_deref())
+                    .map_err(|e| e.to_string())?;
+                if json_out {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&preview).map_err(|e| e.to_string())?
+                    );
+                } else {
+                    println!(
+                        "Source: {} ({} files, {})",
+                        preview.source_kind,
+                        preview.total_staged_files,
+                        format_bytes(preview.total_bytes)
+                    );
+                    if !preview.blocked_dangerous.is_empty() {
+                        println!(
+                            "BLOCKED dangerous files: {}",
+                            preview.blocked_dangerous.join(", ")
+                        );
+                    }
+                    if let Some(lw) = &preview.lock_warning {
+                        println!("WARNING: {lw}");
+                    }
+                    for c in &preview.candidates {
+                        println!(
+                            "  [{}%] {} ({}) -> {}",
+                            c.confidence, c.game_name, c.game_id, c.target_path
+                        );
+                    }
+                }
+            } else {
+                let picked_id = if let Some(id) = target_id {
+                    id
+                } else {
+                    let preview =
+                        inspect_save_install(source, &saves, None).map_err(|e| e.to_string())?;
+                    preview
+                        .candidates
+                        .first()
+                        .map(|c| c.game_id.clone())
+                        .ok_or_else(|| {
+                            "Could not auto-match a game. Pass --game <id> explicitly.".to_string()
+                        })?
+                };
+                let target = saves
+                    .iter()
+                    .find(|s| s.game_id == picked_id)
+                    .ok_or_else(|| format!("Game ID '{picked_id}' not found in local scan."))?;
+                let vault = Vault::open(&vault_dir).map_err(|e| e.to_string())?;
+                let safety = !has_flag(args, "--no-safety");
+                let rep = apply_save_install(source, target, Some(&vault), safety)
+                    .map_err(|e| e.to_string())?;
+                if json_out {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&rep).map_err(|e| e.to_string())?
+                    );
+                } else {
+                    println!(
+                        "Installed {} file(s) ({}) for {} -> {}",
+                        rep.files_installed,
+                        format_bytes(rep.bytes_installed),
+                        rep.game_name,
+                        rep.target_path
+                    );
+                    if let Some(sid) = rep.safety_snapshot_id {
+                        println!("Pre-install safety snapshot: {sid}");
+                    }
                 }
             }
             Ok(())

@@ -8,18 +8,26 @@ use std::thread;
 use serde_json::{Value, json};
 use slotone_core::discovery::list_save_files;
 use slotone_core::{
-    CustomGamesFile, InstalledGame, LaunchTarget, Vault, create_snapshot, discover_installed_games,
-    export_rescue_pack, format_bytes, format_unix_utc, inspect_rescue_pack, launch_game_target,
-    link_save_to_game, make_custom_game, normalize_match_key, restore_rescue_pack,
-    restore_snapshot, scan_all, sync_vaults,
+    CustomGamesFile, InstalledGame, LaunchTarget, Vault, apply_save_install, create_snapshot,
+    discover_installed_games, export_rescue_pack, format_bytes, format_unix_utc,
+    inspect_rescue_pack, inspect_save_install, launch_game_target, link_save_to_game,
+    make_custom_game, normalize_match_key, restore_rescue_pack, restore_snapshot, scan_all,
+    sync_vaults,
 };
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::window::WindowBuilder;
-use wry::WebViewBuilder;
 use wry::http::{Response, header};
+use wry::{DragDropEvent, WebViewBuilder};
 
 use crate::artwork::{AppSettings, ArtworkCache, ArtworkRequest};
+use crate::community::{
+    CommunitySaveItem, download_allowlisted_file, resolve_gamebanana_file, search_community_saves,
+};
+use crate::nxm::{
+    NxmLink, is_nxm_handler_registered, register_nxm_handler, resolve_and_download_nxm,
+    unregister_nxm_handler,
+};
 use crate::telemetry::{
     ActiveSessions, StoreMetaCache, TelemetryStore, fetch_steam_store_metadata, franchise_key,
     inspect_local_game_info, now_unix,
@@ -36,6 +44,7 @@ enum UserEvent {
 
 struct UiContext {
     vault: Vault,
+    data_root: PathBuf,
     custom_path: PathBuf,
     settings_path: PathBuf,
     telemetry_path: PathBuf,
@@ -46,6 +55,7 @@ struct UiContext {
     active_sessions: ActiveSessions,
     fetch_gen: Arc<AtomicU64>,
     launch_map: Arc<Mutex<HashMap<String, LaunchTarget>>>,
+    initial_nxm: Arc<Mutex<Option<String>>>,
     proxy: EventLoopProxy<UserEvent>,
 }
 
@@ -72,7 +82,11 @@ fn default_epic_dir() -> Option<PathBuf> {
     }
 }
 
-pub fn run_gui(vault_dir: PathBuf, custom_path: PathBuf) -> Result<(), String> {
+pub fn run_gui(
+    vault_dir: PathBuf,
+    custom_path: PathBuf,
+    initial_nxm: Option<String>,
+) -> Result<(), String> {
     let vault = Vault::open(&vault_dir).map_err(|e| e.to_string())?;
     let data_root = custom_path
         .parent()
@@ -102,6 +116,7 @@ pub fn run_gui(vault_dir: PathBuf, custom_path: PathBuf) -> Result<(), String> {
 
     let ctx = Arc::new(UiContext {
         vault,
+        data_root,
         custom_path,
         settings_path,
         telemetry_path,
@@ -112,12 +127,40 @@ pub fn run_gui(vault_dir: PathBuf, custom_path: PathBuf) -> Result<(), String> {
         active_sessions,
         fetch_gen: Arc::new(AtomicU64::new(0)),
         launch_map: Arc::new(Mutex::new(HashMap::new())),
+        initial_nxm: Arc::new(Mutex::new(initial_nxm)),
         proxy: proxy.clone(),
     });
 
     let ctx_ipc = ctx.clone();
+    let dnd_proxy = ctx.proxy.clone();
     let art_proto = artwork;
     let webview = WebViewBuilder::new()
+        .with_drag_drop_handler(move |event| {
+            match event {
+                DragDropEvent::Enter { .. } => {
+                    let _ = dnd_proxy.send_event(UserEvent::EvalScript(
+                        "window.__slotoneEvent && window.__slotoneEvent({\"type\":\"drag_state\",\"active\":true});".into(),
+                    ));
+                    true
+                }
+                DragDropEvent::Leave => {
+                    let _ = dnd_proxy.send_event(UserEvent::EvalScript(
+                        "window.__slotoneEvent && window.__slotoneEvent({\"type\":\"drag_state\",\"active\":false});".into(),
+                    ));
+                    true
+                }
+                DragDropEvent::Drop { paths, .. } => {
+                    let strs: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+                    let ev = json!({ "type": "file_dropped", "paths": strs });
+                    let enc = serde_json::to_string(&ev).unwrap_or_default();
+                    let _ = dnd_proxy.send_event(UserEvent::EvalScript(format!(
+                        "window.__slotoneEvent && window.__slotoneEvent({enc});"
+                    )));
+                    true
+                }
+                _ => false,
+            }
+        })
         .with_custom_protocol("slotoneart".into(), move |_wv_id, req| {
             let raw_path = req.uri().path().trim_start_matches('/');
             let mut parts = raw_path.splitn(2, '/');
@@ -861,7 +904,12 @@ fn handle_ipc(raw: &str, ctx: &UiContext) -> Value {
             let url = msg.get("url").and_then(|v| v.as_str()).unwrap_or("");
             let allowed = url.starts_with("https://store.steampowered.com/")
                 || url.starts_with("https://steamcommunity.com/")
-                || url.starts_with("https://www.pcgamingwiki.com/");
+                || url.starts_with("https://www.pcgamingwiki.com/")
+                || url.starts_with("https://gamebanana.com/")
+                || url.starts_with("https://www.nexusmods.com/")
+                || url.starts_with("https://github.com/Viren070/")
+                || url.starts_with("https://github.com/bucanero/")
+                || url.starts_with("https://github.com/PokemonHacker1337/");
             if !allowed {
                 return Err("Blocked non-allowlisted URL.".into());
             }
@@ -941,6 +989,9 @@ fn handle_ipc(raw: &str, ctx: &UiContext) -> Value {
             Ok(json!({
                 "hasSgdbKey": s.steamgriddb_api_key.as_deref().is_some_and(|k| !k.trim().is_empty()),
                 "steamgriddbApiKey": s.steamgriddb_api_key.unwrap_or_default(),
+                "hasNexusKey": s.nexus_api_key.as_deref().is_some_and(|k| !k.trim().is_empty()),
+                "nexusApiKey": s.nexus_api_key.unwrap_or_default(),
+                "nxmRegistered": is_nxm_handler_registered(),
                 "gameInstallDirs": s.game_install_dirs,
                 "hiddenGames": hidden_games,
             }))
@@ -950,6 +1001,14 @@ fn handle_ipc(raw: &str, ctx: &UiContext) -> Value {
             if let Some(key) = msg.get("steamgriddbApiKey").and_then(|v| v.as_str()) {
                 let t = key.trim();
                 s.steamgriddb_api_key = if t.is_empty() {
+                    None
+                } else {
+                    Some(t.to_string())
+                };
+            }
+            if let Some(key) = msg.get("nexusApiKey").and_then(|v| v.as_str()) {
+                let t = key.trim();
+                s.nexus_api_key = if t.is_empty() {
                     None
                 } else {
                     Some(t.to_string())
@@ -1214,6 +1273,240 @@ fn handle_ipc(raw: &str, ctx: &UiContext) -> Value {
             });
             Ok(json!({ "started": true }))
         }
+        "consume_initial_nxm" => {
+            let url = ctx.initial_nxm.lock().ok().and_then(|mut g| g.take());
+            Ok(json!({ "url": url }))
+        }
+        "toggle_nxm_handler" => {
+            let enable = msg.get("enable").and_then(|v| v.as_bool()).unwrap_or(true);
+            if enable {
+                let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+                register_nxm_handler(&exe)?;
+            } else {
+                unregister_nxm_handler()?;
+            }
+            Ok(json!({ "registered": is_nxm_handler_registered() }))
+        }
+        "pick_save_source" => {
+            let mode = msg.get("mode").and_then(|v| v.as_str()).unwrap_or("file");
+            let picked = if mode == "folder" {
+                rfd::FileDialog::new().pick_folder()
+            } else {
+                rfd::FileDialog::new()
+                    .add_filter(
+                        "Save Archives & Files",
+                        &[
+                            "zip", "7z", "rar", "sav", "sl2", "sl3", "p2s", "ps2", "psu", "gci",
+                            "dat", "bin", "ess", "fos", "lsv", "sol",
+                        ],
+                    )
+                    .pick_file()
+            };
+            Ok(json!({ "path": picked.map(|p| p.display().to_string()) }))
+        }
+        "inspect_save_install" => {
+            let src = msg
+                .get("sourcePath")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if src.trim().is_empty() {
+                return Err("Missing save archive or folder path.".into());
+            }
+            let target_gid = msg
+                .get("targetGameId")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            let custom = CustomGamesFile::load(&ctx.custom_path).map_err(|e| e.to_string())?;
+            let proxy = ctx.proxy.clone();
+            thread::spawn(move || {
+                let saves = scan_all(&custom, &[], None, false);
+                let ev = match inspect_save_install(Path::new(&src), &saves, target_gid.as_deref())
+                {
+                    Ok(preview) => {
+                        json!({ "type": "save_inspect_done", "ok": true, "preview": preview })
+                    }
+                    Err(e) => {
+                        json!({ "type": "save_inspect_done", "ok": false, "error": e.to_string() })
+                    }
+                };
+                emit_event(&proxy, &ev);
+            });
+            Ok(json!({ "started": true }))
+        }
+        "apply_save_install" => {
+            let src = msg
+                .get("sourcePath")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let target_gid = msg
+                .get("gameId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let create_safety = msg
+                .get("createSafety")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            if src.trim().is_empty() || target_gid.trim().is_empty() {
+                return Err("Select a save source and target game first.".into());
+            }
+            let custom = CustomGamesFile::load(&ctx.custom_path).map_err(|e| e.to_string())?;
+            let vault = ctx.vault.clone();
+            let proxy = ctx.proxy.clone();
+            thread::spawn(move || {
+                let saves = scan_all(&custom, &[], None, false);
+                let Some(target) = saves.iter().find(|s| s.game_id == target_gid) else {
+                    emit_event(
+                        &proxy,
+                        &json!({ "type": "save_apply_done", "ok": false, "error": "Selected game save folder is no longer detected." }),
+                    );
+                    return;
+                };
+                let ev = match apply_save_install(
+                    Path::new(&src),
+                    target,
+                    Some(&vault),
+                    create_safety,
+                ) {
+                    Ok(report) => {
+                        json!({ "type": "save_apply_done", "ok": true, "report": report })
+                    }
+                    Err(e) => {
+                        json!({ "type": "save_apply_done", "ok": false, "error": e.to_string() })
+                    }
+                };
+                emit_event(&proxy, &ev);
+            });
+            Ok(json!({ "started": true }))
+        }
+        "search_community_saves" => {
+            let gid = msg
+                .get("gameId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let name = msg
+                .get("gameName")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let kind = msg
+                .get("sourceKind")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let ext_id = msg
+                .get("externalId")
+                .and_then(|v| v.as_str())
+                .map(String::from);
+            let cache_dir = ctx.data_root.join("covers");
+            let proxy = ctx.proxy.clone();
+            thread::spawn(move || {
+                let res = search_community_saves(&cache_dir, &kind, &name, ext_id.as_deref());
+                emit_event(
+                    &proxy,
+                    &json!({ "type": "community_saves_done", "gameId": gid, "result": res }),
+                );
+            });
+            Ok(json!({ "started": true }))
+        }
+        "download_community_save" => {
+            let item_val = msg.get("item").cloned().unwrap_or(Value::Null);
+            let item: CommunitySaveItem = serde_json::from_value(item_val)
+                .map_err(|e| format!("Invalid community save item: {e}"))?;
+            let target_gid = msg
+                .get("targetGameId")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            let dl_dir = ctx.data_root.join("downloads");
+            let custom = CustomGamesFile::load(&ctx.custom_path).map_err(|e| e.to_string())?;
+            let proxy = ctx.proxy.clone();
+            thread::spawn(move || {
+                let resolved = if let Some(url) = item.download_url.clone() {
+                    Ok((
+                        url,
+                        item.file_name
+                            .clone()
+                            .unwrap_or_else(|| "community-save.zip".into()),
+                    ))
+                } else if let (Some(t), Some(id)) = (&item.gb_item_type, item.gb_item_id) {
+                    resolve_gamebanana_file(t, id)
+                } else {
+                    Err("No direct download URL available for this item.".into())
+                };
+                let (url, fname) = match resolved {
+                    Ok(pair) => pair,
+                    Err(e) => {
+                        emit_event(
+                            &proxy,
+                            &json!({ "type": "community_download_done", "ok": false, "error": e }),
+                        );
+                        return;
+                    }
+                };
+                let downloaded = match download_allowlisted_file(&url, &dl_dir, &fname, &[]) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        emit_event(
+                            &proxy,
+                            &json!({ "type": "community_download_done", "ok": false, "error": e }),
+                        );
+                        return;
+                    }
+                };
+                let saves = scan_all(&custom, &[], None, false);
+                let ev = match inspect_save_install(&downloaded, &saves, target_gid.as_deref()) {
+                    Ok(preview) => {
+                        json!({ "type": "community_download_done", "ok": true, "preview": preview })
+                    }
+                    Err(e) => {
+                        json!({ "type": "community_download_done", "ok": false, "error": e.to_string() })
+                    }
+                };
+                emit_event(&proxy, &ev);
+            });
+            Ok(json!({ "started": true }))
+        }
+        "resolve_nxm" => {
+            let raw_url = msg
+                .get("url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let link = NxmLink::parse(&raw_url)?;
+            let settings = AppSettings::load(&ctx.settings_path);
+            let api_key = settings.nexus_api_key.unwrap_or_default();
+            let dl_dir = ctx.data_root.join("downloads");
+            let custom = CustomGamesFile::load(&ctx.custom_path).map_err(|e| e.to_string())?;
+            let proxy = ctx.proxy.clone();
+            thread::spawn(move || {
+                let downloaded = match resolve_and_download_nxm(&link, &api_key, &dl_dir) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        emit_event(
+                            &proxy,
+                            &json!({ "type": "nxm_ready", "ok": false, "link": link, "error": e }),
+                        );
+                        return;
+                    }
+                };
+                let saves = scan_all(&custom, &[], None, false);
+                let ev = match inspect_save_install(&downloaded, &saves, None) {
+                    Ok(preview) => {
+                        json!({ "type": "nxm_ready", "ok": true, "link": link, "preview": preview })
+                    }
+                    Err(e) => {
+                        json!({ "type": "nxm_ready", "ok": false, "link": link, "error": e.to_string() })
+                    }
+                };
+                emit_event(&proxy, &ev);
+            });
+            Ok(json!({ "started": true }))
+        }
         other => Err(format!("Unknown action: {other}")),
     })();
 
@@ -1280,6 +1573,12 @@ fn spawn_and_track_session(
             Ok(started)
         }
     }
+}
+
+fn emit_event(proxy: &EventLoopProxy<UserEvent>, payload: &Value) {
+    let enc = serde_json::to_string(payload).unwrap_or_default();
+    let script = format!("window.__slotoneEvent && window.__slotoneEvent({enc});");
+    let _ = proxy.send_event(UserEvent::EvalScript(script));
 }
 
 fn open_in_file_manager(dir: &Path) -> Result<(), String> {
