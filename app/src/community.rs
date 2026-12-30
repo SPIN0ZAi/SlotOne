@@ -46,6 +46,83 @@ fn http_agent() -> ureq::Agent {
         .build()
 }
 
+pub(crate) fn http_agent_no_redirects() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(5))
+        .timeout_read(Duration::from_secs(12))
+        .redirects(0)
+        .user_agent(USER_AGENT)
+        .build()
+}
+
+fn resolve_redirect_url(current_url: &str, location: &str) -> Result<String, String> {
+    if location.starts_with("https://") {
+        return Ok(location.to_string());
+    }
+    if location.starts_with("http://") || location.starts_with("//") {
+        return Err(format!("Blocked non-HTTPS redirect target: {location}"));
+    }
+    if location.starts_with('/') {
+        let (scheme, rest) = current_url
+            .split_once("://")
+            .ok_or_else(|| format!("Invalid base URL: {current_url}"))?;
+        let authority = rest.split('/').next().unwrap_or("");
+        return Ok(format!("{scheme}://{authority}{location}"));
+    }
+    Err(format!("Blocked unsupported redirect location: {location}"))
+}
+
+fn call_with_redirect_allowlist<F>(
+    initial_url: &str,
+    extra_headers: &[(&str, &str)],
+    allow_initial: F,
+    allow_hop: fn(&str) -> bool,
+) -> Result<ureq::Response, String>
+where
+    F: Fn(&str) -> bool,
+{
+    const MAX_REDIRECTS: usize = 5;
+    let agent = http_agent_no_redirects();
+    let mut current = initial_url.to_string();
+
+    for hop in 0..=MAX_REDIRECTS {
+        let allowed = if hop == 0 {
+            allow_initial(&current)
+        } else {
+            allow_hop(&current)
+        };
+        if !allowed {
+            return Err(format!(
+                "Blocked redirect to non-allowlisted download domain: {current}"
+            ));
+        }
+
+        let mut req = agent.get(&current);
+        if hop == 0 {
+            for (k, v) in extra_headers {
+                req = req.set(k, v);
+            }
+        }
+        let resp = req.call().map_err(|e| format!("Download failed: {e}"))?;
+        let status = resp.status();
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            let loc = resp
+                .header("Location")
+                .ok_or_else(|| format!("HTTP {status} redirect without Location header"))?;
+            let next = resolve_redirect_url(&current, loc)?;
+            if !allow_hop(&next) {
+                return Err(format!(
+                    "Blocked redirect to non-allowlisted download domain: {next}"
+                ));
+            }
+            current = next;
+            continue;
+        }
+        return Ok(resp);
+    }
+    Err("Too many HTTP redirects while downloading save".into())
+}
+
 fn now_unix() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -843,11 +920,12 @@ pub fn download_allowlisted_file(
     let dest = dest_dir.join(&safe_name);
     let tmp = slotone_core::path_safety::unique_temp_path(&dest, "slotone.part");
 
-    let mut req = http_agent().get(url);
-    for (k, v) in extra_headers {
-        req = req.set(k, v);
-    }
-    let resp = req.call().map_err(|e| format!("Download failed: {e}"))?;
+    let resp = call_with_redirect_allowlist(
+        url,
+        extra_headers,
+        is_allowed_download_url,
+        is_allowed_download_url,
+    )?;
     let mut reader = resp.into_reader();
     let mut out = File::create(&tmp).map_err(|e| e.to_string())?;
     let mut buf = [0u8; 64 * 1024];
@@ -945,5 +1023,34 @@ mod tests {
         assert!(is_allowed_download_url(
             "https://archive.org/download/save-file/GTAV_100.zip"
         ));
+    }
+
+    #[test]
+    fn blocks_redirect_to_disallowed_host() {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+        use std::thread;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut req_buf = [0u8; 512];
+                let _ = stream.read(&mut req_buf);
+                let reply = "HTTP/1.1 302 Found\r\nLocation: https://evil.example/payload.zip\r\nContent-Length: 0\r\n\r\n";
+                let _ = stream.write_all(reply.as_bytes());
+            }
+        });
+
+        let local_url = format!("http://{addr}/start");
+        let res = call_with_redirect_allowlist(
+            &local_url,
+            &[],
+            |u| u.starts_with("http://127.0.0.1:"),
+            is_allowed_download_url,
+        );
+        server.join().unwrap();
+        let err = res.expect_err("302 redirect to evil.example must be blocked");
+        assert!(err.contains("Blocked redirect"), "unexpected error: {err}");
     }
 }

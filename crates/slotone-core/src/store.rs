@@ -59,6 +59,12 @@ pub struct SnapshotMeta {
     /// Additive field (defaults to `None` on legacy v1 snapshot manifests).
     #[serde(default)]
     pub portable_root: Option<String>,
+    /// Unix timestamp of the last explicit pin/unpin mutation for sync conflict resolution.
+    #[serde(default)]
+    pub pinned_updated_unix: u64,
+    /// Unix timestamp of the last note edit for sync conflict resolution.
+    #[serde(default)]
+    pub note_updated_unix: u64,
 }
 
 impl SnapshotMeta {
@@ -697,6 +703,7 @@ impl Vault {
         let _lock = self.lock_exclusive()?;
         let mut meta = self.load_snapshot(game_id, snapshot_id)?;
         meta.pinned = pinned;
+        meta.pinned_updated_unix = now_unix_secs().max(meta.pinned_updated_unix.saturating_add(1));
         self.write_snapshot(&meta)?;
         Ok(meta)
     }
@@ -710,6 +717,7 @@ impl Vault {
         let _lock = self.lock_exclusive()?;
         let mut meta = self.load_snapshot(game_id, snapshot_id)?;
         meta.note = note.filter(|s| !s.trim().is_empty());
+        meta.note_updated_unix = now_unix_secs().max(meta.note_updated_unix.saturating_add(1));
         self.write_snapshot(&meta)?;
         Ok(meta)
     }
@@ -842,25 +850,7 @@ impl Vault {
                 missing_blobs.push(sha.clone());
                 continue;
             }
-            let file = File::open(&p).map_err(|e| io_err(&p, e))?;
-            let Ok(mut decoder) = zstd::Decoder::new(file) else {
-                corrupt_blobs.push(sha.clone());
-                continue;
-            };
-            let mut hasher = Sha256::new();
-            let mut buf = [0u8; 65_536];
-            let mut read_ok = true;
-            loop {
-                match decoder.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => hasher.update(&buf[..n]),
-                    Err(_) => {
-                        read_ok = false;
-                        break;
-                    }
-                }
-            }
-            if !read_ok || to_hex(&hasher.finalize()) != *sha {
+            if verify_zstd_blob_sha256(&p, sha).is_err() {
                 corrupt_blobs.push(sha.clone());
             }
         }
@@ -1060,6 +1050,28 @@ impl Vault {
         }
         Ok(map)
     }
+}
+
+/// Decompress a `.zst` blob on disk and verify that its uncompressed SHA-256 equals `expected_sha256`.
+pub fn verify_zstd_blob_sha256(path: &Path, expected_sha256: &str) -> Result<()> {
+    let file = File::open(path).map_err(|e| io_err(path, e))?;
+    let mut decoder = zstd::Decoder::new(file).map_err(|e| io_err(path, e))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 65_536];
+    loop {
+        let n = decoder.read(&mut buf).map_err(|e| io_err(path, e))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let actual = to_hex(&hasher.finalize());
+    if actual != expected_sha256 {
+        return Err(SlotOneError::CorruptVault(format!(
+            "blob hash mismatch: expected {expected_sha256}, got {actual}"
+        )));
+    }
+    Ok(())
 }
 
 pub fn sha256_file(path: &Path) -> Result<(String, u64)> {

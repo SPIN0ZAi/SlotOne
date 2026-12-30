@@ -1,12 +1,11 @@
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::community::{download_allowlisted_file, is_allowed_download_url};
-
-const USER_AGENT: &str = "SlotOne/0.1 (+https://github.com/SPIN0ZAi/SlotOne)";
+use crate::community::{
+    download_allowlisted_file, http_agent_no_redirects, is_allowed_download_url,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NxmLink {
@@ -113,11 +112,7 @@ pub fn resolve_and_download_nxm(
         api_url.push_str(&query.join("&"));
     }
 
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(5))
-        .timeout_read(Duration::from_secs(10))
-        .user_agent(USER_AGENT)
-        .build();
+    let agent = http_agent_no_redirects();
     let resp = agent
         .get(&api_url)
         .set("apikey", trimmed_key)
@@ -127,6 +122,9 @@ pub fn resolve_and_download_nxm(
                 "Nexus Mods API error ({e}). Free accounts require clicking 'Mod Manager Download' on the website to generate a fresh nxm:// token."
             )
         })?;
+    if matches!(resp.status(), 301 | 302 | 303 | 307 | 308) {
+        return Err("Blocked unexpected HTTP redirect from Nexus Mods API".into());
+    }
     let val: Value = resp.into_json().map_err(|e| e.to_string())?;
     let cdn_url = val
         .as_array()

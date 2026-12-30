@@ -7,9 +7,9 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::{Result, io_err};
+use crate::error::{Result, SlotOneError, io_err};
 use crate::path_safety::{sync_dir_best_effort, unique_temp_path, validate_vault_id};
-use crate::store::{DeletionTombstone, SnapshotMeta, Vault};
+use crate::store::{DeletionTombstone, SnapshotMeta, Vault, verify_zstd_blob_sha256};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncConflict {
@@ -168,7 +168,7 @@ pub fn sync_vaults(local: &Vault, remote: &Vault) -> Result<SyncReport> {
             && let Some(src) = local_blobs.get(sha)
         {
             let dest = remote.try_blob_path(sha)?;
-            copy_atomic(src, &dest)?;
+            copy_and_verify_blob(src, &dest, sha)?;
             pushed_blobs += 1;
         }
     }
@@ -177,7 +177,7 @@ pub fn sync_vaults(local: &Vault, remote: &Vault) -> Result<SyncReport> {
             && let Some(src) = remote_blobs.get(sha)
         {
             let dest = local.try_blob_path(sha)?;
-            copy_atomic(src, &dest)?;
+            copy_and_verify_blob(src, &dest, sha)?;
             pulled_blobs += 1;
         }
     }
@@ -186,6 +186,8 @@ pub fn sync_vaults(local: &Vault, remote: &Vault) -> Result<SyncReport> {
     for (gid, (l_snaps, r_snaps)) in per_game {
         let l_ids: BTreeSet<&str> = l_snaps.iter().map(|s| s.id.as_str()).collect();
         let r_ids: BTreeSet<&str> = r_snaps.iter().map(|s| s.id.as_str()).collect();
+        let r_by_id: BTreeMap<&str, &SnapshotMeta> =
+            r_snaps.iter().map(|s| (s.id.as_str(), s)).collect();
         let tomb = merged_tombstones.get(&gid);
 
         if let (Some(lh), Some(rh)) = (l_snaps.first(), r_snaps.first())
@@ -206,10 +208,21 @@ pub fn sync_vaults(local: &Vault, remote: &Vault) -> Result<SyncReport> {
             }
         }
 
-        // Union-merge non-tombstoned immutable snapshot JSON records
+        // Union-merge non-tombstoned snapshot JSON records & propagate newer pin/note annotations
         for snap in &l_snaps {
             let tombstoned = tomb.is_some_and(|t| t.contains_key(&snap.id));
-            if !r_ids.contains(snap.id.as_str()) && !tombstoned {
+            if tombstoned {
+                continue;
+            }
+            if let Some(peer) = r_by_id.get(snap.id.as_str()) {
+                let (merged_l, merged_r, l_changed, r_changed) = merge_annotations(snap, peer);
+                if l_changed {
+                    local.write_snapshot(&merged_l)?;
+                }
+                if r_changed {
+                    remote.write_snapshot(&merged_r)?;
+                }
+            } else {
                 remote.write_snapshot(snap)?;
                 pushed_snapshots += 1;
             }
@@ -285,25 +298,74 @@ fn is_ancestor(candidate_id: &str, snaps: &[crate::store::SnapshotMeta]) -> bool
     false
 }
 
-fn copy_atomic(src: &Path, dest: &Path) -> Result<()> {
+fn merge_annotations(
+    local: &SnapshotMeta,
+    remote: &SnapshotMeta,
+) -> (SnapshotMeta, SnapshotMeta, bool, bool) {
+    let (pinned, pinned_ts) = if local.pinned_updated_unix > remote.pinned_updated_unix {
+        (local.pinned, local.pinned_updated_unix)
+    } else if remote.pinned_updated_unix > local.pinned_updated_unix {
+        (remote.pinned, remote.pinned_updated_unix)
+    } else {
+        (local.pinned || remote.pinned, local.pinned_updated_unix)
+    };
+
+    let (note, note_ts) = if local.note_updated_unix > remote.note_updated_unix {
+        (local.note.clone(), local.note_updated_unix)
+    } else if remote.note_updated_unix > local.note_updated_unix {
+        (remote.note.clone(), remote.note_updated_unix)
+    } else if local.note.is_some() {
+        (local.note.clone(), local.note_updated_unix)
+    } else {
+        (remote.note.clone(), remote.note_updated_unix)
+    };
+
+    let l_changed = local.pinned != pinned
+        || local.pinned_updated_unix != pinned_ts
+        || local.note != note
+        || local.note_updated_unix != note_ts;
+    let r_changed = remote.pinned != pinned
+        || remote.pinned_updated_unix != pinned_ts
+        || remote.note != note
+        || remote.note_updated_unix != note_ts;
+
+    let mut l_out = local.clone();
+    l_out.pinned = pinned;
+    l_out.pinned_updated_unix = pinned_ts;
+    l_out.note = note.clone();
+    l_out.note_updated_unix = note_ts;
+
+    let mut r_out = remote.clone();
+    r_out.pinned = pinned;
+    r_out.pinned_updated_unix = pinned_ts;
+    r_out.note = note;
+    r_out.note_updated_unix = note_ts;
+
+    (l_out, r_out, l_changed, r_changed)
+}
+
+fn copy_and_verify_blob(src: &Path, dest: &Path, expected_sha256: &str) -> Result<()> {
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
     }
     let tmp = unique_temp_path(dest, "zst.tmp");
-    let res = (|| -> std::io::Result<()> {
-        let mut src_f = File::open(src)?;
-        let mut dst_f = File::create(&tmp)?;
-        std::io::copy(&mut src_f, &mut dst_f)?;
-        dst_f.flush()?;
-        dst_f.sync_all()?;
+    let res = (|| -> Result<()> {
+        let mut src_f = File::open(src).map_err(|e| io_err(src, e))?;
+        let mut dst_f = File::create(&tmp).map_err(|e| io_err(&tmp, e))?;
+        std::io::copy(&mut src_f, &mut dst_f).map_err(|e| io_err(&tmp, e))?;
+        dst_f.flush().map_err(|e| io_err(&tmp, e))?;
+        dst_f.sync_all().map_err(|e| io_err(&tmp, e))?;
         drop(dst_f);
-        fs::rename(&tmp, dest)?;
+        verify_zstd_blob_sha256(&tmp, expected_sha256).map_err(|e| {
+            SlotOneError::CorruptVault(format!("synced blob verification failed ({e})"))
+        })?;
+        fs::rename(&tmp, dest).map_err(|e| io_err(dest, e))?;
         sync_dir_best_effort(dest);
         Ok(())
     })();
     if let Err(e) = res {
         let _ = fs::remove_file(&tmp);
-        return Err(io_err(dest, e));
+        return Err(e);
     }
     Ok(())
 }

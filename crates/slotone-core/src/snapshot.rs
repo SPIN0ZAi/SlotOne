@@ -97,6 +97,7 @@ pub fn create_snapshot(
         None
     };
 
+    let clean_note = note.filter(|s| !s.trim().is_empty());
     let meta = SnapshotMeta {
         id,
         game_id: game_id.to_string(),
@@ -106,7 +107,9 @@ pub fn create_snapshot(
         created_unix: now,
         created_utc: format_unix_utc(now),
         device: current_device_name(),
-        note: note.filter(|s| !s.trim().is_empty()),
+        pinned_updated_unix: 0,
+        note_updated_unix: if clean_note.is_some() { now } else { 0 },
+        note: clean_note,
         pinned: false,
         parent_snapshot_id,
         file_count: files.len(),

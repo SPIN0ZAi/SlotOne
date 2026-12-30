@@ -1387,6 +1387,8 @@ fn cross_pc_restore_remaps_source_root_paths() {
         tree_hash: tree_hash.clone(),
         health_warning: None,
         portable_root: Some("{winDocuments}/MyRPG".into()),
+        pinned_updated_unix: 0,
+        note_updated_unix: 0,
     };
     vault.write_snapshot(&alice_snap).unwrap();
 
@@ -1425,4 +1427,65 @@ fn cross_pc_restore_remaps_source_root_paths() {
         resolve_cross_pc_source_root(&legacy_linux, &bob_vars),
         bob_xdg_data.join("StardewValley").join("Saves")
     );
+}
+
+/// Phase 1 Risks: Syncing must decompress and SHA-256 verify copied blobs before
+/// accepting them (rejecting corrupt source blobs cleanly), and pin/note edits on existing
+/// snapshots must propagate across `sync_vaults`.
+#[test]
+fn sync_verifies_copied_blobs_and_propagates_pins_and_notes() {
+    let tmp = tempdir().unwrap();
+    let save_dir = tmp.path().join("save_dir");
+    fs::create_dir_all(&save_dir).unwrap();
+    fs::write(save_dir.join("slot0.sav"), b"authentic-save-payload").unwrap();
+
+    let vault_a = Vault::open(tmp.path().join("vault_a")).unwrap();
+    let vault_b = Vault::open(tmp.path().join("vault_b")).unwrap();
+    let (s1, _) = create_snapshot(&vault_a, "rpg", "RPG", "custom", &save_dir, None, true).unwrap();
+    let sha = s1.files[0].sha256.clone();
+
+    // 1. Corrupt blob on source vault -> sync MUST reject it and leave dest untouched
+    let a_blob = vault_a.try_blob_path(&sha).unwrap();
+    let valid_blob_bytes = fs::read(&a_blob).unwrap();
+    fs::write(&a_blob, b"corrupted-sync-blob").unwrap();
+
+    assert!(
+        sync_vaults(&vault_a, &vault_b).is_err(),
+        "sync must fail when a transferred blob fails SHA-256/Zstd verification"
+    );
+    assert!(
+        !vault_b.try_blob_path(&sha).unwrap().exists(),
+        "corrupt blob must never land in destination vault"
+    );
+    assert!(vault_b.list_snapshots("rpg").unwrap().is_empty());
+
+    // 2. Restore authentic blob -> sync succeeds cleanly
+    fs::write(&a_blob, valid_blob_bytes).unwrap();
+    sync_vaults(&vault_a, &vault_b).unwrap();
+    assert!(vault_b.verify().unwrap().ok);
+
+    // 3. Pin & note edit on vault_a must propagate to vault_b for an already-synced snapshot
+    vault_a.toggle_pin("rpg", &s1.id, true).unwrap();
+    vault_a
+        .set_note("rpg", &s1.id, Some("Before final boss".into()))
+        .unwrap();
+    sync_vaults(&vault_a, &vault_b).unwrap();
+
+    let b_snap = vault_b.load_snapshot("rpg", &s1.id).unwrap();
+    assert!(b_snap.pinned, "pin update must propagate across sync");
+    assert_eq!(b_snap.note.as_deref(), Some("Before final boss"));
+
+    // 4. Subsequent unpin & note update on vault_b must propagate back to vault_a
+    vault_b.toggle_pin("rpg", &s1.id, false).unwrap();
+    vault_b
+        .set_note("rpg", &s1.id, Some("Cleared postgame".into()))
+        .unwrap();
+    sync_vaults(&vault_a, &vault_b).unwrap();
+
+    let a_snap = vault_a.load_snapshot("rpg", &s1.id).unwrap();
+    assert!(
+        !a_snap.pinned,
+        "unpin update must propagate back across sync"
+    );
+    assert_eq!(a_snap.note.as_deref(), Some("Cleared postgame"));
 }
