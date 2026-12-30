@@ -1260,3 +1260,169 @@ fn put_file_concurrent_threads_and_toctou_safety() {
     assert!(vault_a.verify().unwrap().ok);
     assert!(vault_b.verify().unwrap().ok);
 }
+
+/// Phase 1 Risk: Mid-restore blob corruption/missing failure must leave existing saves
+/// 100% untouched (staged atomic folder swap), and a healthy restore must remove stale files.
+#[test]
+fn restore_is_atomic_on_blob_failure_and_removes_stale_files() {
+    let tmp = tempdir().unwrap();
+    let vault = Vault::open(tmp.path().join("vault")).unwrap();
+    let save_dir = tmp.path().join("game_saves");
+    fs::create_dir_all(save_dir.join("sub")).unwrap();
+
+    fs::write(save_dir.join("slot0.sav"), b"v1-slot0-healthy").unwrap();
+    fs::write(save_dir.join("sub/slot1.sav"), b"v1-slot1-healthy").unwrap();
+    let (s1, _) = create_snapshot(&vault, "rpg", "RPG", "custom", &save_dir, None, true).unwrap();
+
+    // Advance saves on disk + create a stale post-snapshot file
+    fs::write(save_dir.join("slot0.sav"), b"current-progress-v2").unwrap();
+    fs::write(save_dir.join("sub/slot1.sav"), b"current-sub-v2").unwrap();
+    fs::write(save_dir.join("stale_post_s1.sav"), b"stale-extra-file").unwrap();
+
+    // Corrupt/delete one of s1's blobs (leave the other intact) -> restore must fail atomically
+    let victim_sha = s1
+        .files
+        .iter()
+        .find(|f| f.rel_path == "sub/slot1.sav")
+        .unwrap()
+        .sha256
+        .clone();
+    let survivor_sha = s1
+        .files
+        .iter()
+        .find(|f| f.rel_path == "slot0.sav")
+        .unwrap()
+        .sha256
+        .clone();
+    let victim_blob = vault.try_blob_path(&victim_sha).unwrap();
+    let backup_blob_bytes = fs::read(&victim_blob).unwrap();
+    fs::write(&victim_blob, b"corrupted-zstd-payload").unwrap();
+
+    let err = restore_snapshot(&vault, "rpg", &s1.id, Some(&save_dir), false);
+    assert!(err.is_err(), "expected corrupt blob restore failure");
+    // Original live files MUST remain 100% untouched (no half-restored state!)
+    assert_eq!(
+        fs::read(save_dir.join("slot0.sav")).unwrap(),
+        b"current-progress-v2"
+    );
+    assert_eq!(
+        fs::read(save_dir.join("sub/slot1.sav")).unwrap(),
+        b"current-sub-v2"
+    );
+    assert!(save_dir.join("stale_post_s1.sav").exists());
+
+    // Repair blob and run restore cleanly -> exact S1 state, stale file removed, no leftover staging dirs
+    assert!(vault.try_blob_path(&survivor_sha).unwrap().exists());
+    fs::write(&victim_blob, backup_blob_bytes).unwrap();
+    let rep = restore_snapshot(&vault, "rpg", &s1.id, Some(&save_dir), false).unwrap();
+    assert_eq!(rep.restored_files, 2);
+    assert_eq!(
+        fs::read(save_dir.join("slot0.sav")).unwrap(),
+        b"v1-slot0-healthy"
+    );
+    assert_eq!(
+        fs::read(save_dir.join("sub/slot1.sav")).unwrap(),
+        b"v1-slot1-healthy"
+    );
+    assert!(
+        !save_dir.join("stale_post_s1.sav").exists(),
+        "stale post-snapshot file should be cleaned on full restore"
+    );
+    // Ensure zero leftover staging/rollback directories around save_dir
+    for entry in fs::read_dir(tmp.path()).unwrap() {
+        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+        assert!(!name.contains("slotone.restore."), "leftover dir: {name}");
+    }
+}
+
+/// Phase 1 Risk: Restoring synced snapshots from another PC (both with `portable_root`
+/// and legacy snapshots lacking `portable_root`) remaps user profile paths cleanly onto the
+/// current machine without needing a manual override path.
+#[test]
+fn cross_pc_restore_remaps_source_root_paths() {
+    use slotone_core::{resolve_cross_pc_source_root, restore_snapshot_with_vars};
+    use std::collections::HashMap;
+
+    let tmp = tempdir().unwrap();
+    let bob_home = tmp.path().join("Users/Bob");
+    let bob_docs = bob_home.join("Documents");
+    let bob_appdata = bob_home.join("AppData/Roaming");
+    let bob_xdg_data = bob_home.join(".local/share");
+    let mut bob_vars: HashMap<String, String> = HashMap::new();
+    bob_vars.insert("home".into(), bob_home.display().to_string());
+    bob_vars.insert("winDocuments".into(), bob_docs.display().to_string());
+    bob_vars.insert("winAppData".into(), bob_appdata.display().to_string());
+    bob_vars.insert("xdgData".into(), bob_xdg_data.display().to_string());
+
+    let vault = Vault::open(tmp.path().join("vault")).unwrap();
+    let src_dir = tmp.path().join("alice_src");
+    fs::create_dir_all(&src_dir).unwrap();
+    fs::write(src_dir.join("progress.sav"), b"alice-save-data").unwrap();
+
+    // Put blob and write a snapshot mimicking PC-A ("Alice") with `{winDocuments}/MyRPG`
+    let (sha, size, blob_bytes) = vault.put_file(&src_dir.join("progress.sav")).unwrap();
+    let file_entry = slotone_core::FileEntry {
+        rel_path: "progress.sav".into(),
+        size,
+        sha256: sha.clone(),
+        mtime_unix: None,
+    };
+    let tree_hash = slotone_core::store::compute_tree_hash(std::slice::from_ref(&file_entry));
+    let alice_snap = slotone_core::SnapshotMeta {
+        id: "1700000100-aaaaaaaa".into(),
+        game_id: "alice-rpg".into(),
+        game_name: "Alice RPG".into(),
+        source_kind: "custom".into(),
+        source_root: "C:\\Users\\Alice\\Documents\\MyRPG".into(),
+        created_unix: 1_700_000_100,
+        created_utc: "2023-11-14T22:15:00Z".into(),
+        device: "ALICE-PC".into(),
+        note: None,
+        pinned: false,
+        parent_snapshot_id: None,
+        file_count: 1,
+        total_bytes: size,
+        stored_blob_bytes: blob_bytes,
+        files: vec![file_entry.clone()],
+        tree_hash: tree_hash.clone(),
+        health_warning: None,
+        portable_root: Some("{winDocuments}/MyRPG".into()),
+    };
+    vault.write_snapshot(&alice_snap).unwrap();
+
+    let rep = restore_snapshot_with_vars(
+        &vault,
+        "alice-rpg",
+        "1700000100-aaaaaaaa",
+        None,
+        false,
+        &bob_vars,
+    )
+    .unwrap();
+    let expected_dest = bob_docs.join("MyRPG");
+    assert_eq!(
+        std::path::Path::new(&rep.target_root),
+        expected_dest.as_path()
+    );
+    assert_eq!(
+        fs::read(expected_dest.join("progress.sav")).unwrap(),
+        b"alice-save-data"
+    );
+
+    // Legacy v1 snapshot WITHOUT `portable_root` still remaps Windows & Unix profile paths!
+    let mut legacy_win = alice_snap.clone();
+    legacy_win.portable_root = None;
+    legacy_win.source_root = "C:\\Users\\Alice\\AppData\\Roaming\\Balatro\\1".into();
+    assert_eq!(
+        resolve_cross_pc_source_root(&legacy_win, &bob_vars),
+        bob_appdata.join("Balatro").join("1")
+    );
+
+    let mut legacy_linux = alice_snap;
+    legacy_linux.portable_root = None;
+    legacy_linux.source_root = "/home/alice/.local/share/StardewValley/Saves".into();
+    assert_eq!(
+        resolve_cross_pc_source_root(&legacy_linux, &bob_vars),
+        bob_xdg_data.join("StardewValley").join("Saves")
+    );
+}

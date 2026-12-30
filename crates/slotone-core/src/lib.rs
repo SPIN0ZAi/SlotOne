@@ -33,7 +33,8 @@ pub use rescue::{
     restore_rescue_pack, to_portable_template,
 };
 pub use snapshot::{
-    RestoreReport, SnapshotDiff, create_snapshot, diff_snapshots, restore_snapshot,
+    RestoreReport, SnapshotDiff, create_snapshot, diff_snapshots, resolve_cross_pc_source_root,
+    restore_snapshot, restore_snapshot_with_vars,
 };
 pub use store::{
     CleanReport, DeletionTombstone, FileEntry, SnapshotMeta, Vault, VaultConfig, VerifyReport,
