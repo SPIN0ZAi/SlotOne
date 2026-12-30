@@ -429,6 +429,13 @@ fn run_cli(args: &[String]) -> Result<(), String> {
                     "OK — {} snapshot(s), {} unique blob(s) verified.",
                     rep.snapshots_checked, rep.blobs_checked
                 );
+                if !rep.quarantined_manifests.is_empty() {
+                    eprintln!(
+                        "WARNING: {} corrupt snapshot manifest(s) quarantined in quarantine/: {}",
+                        rep.quarantined_manifests.len(),
+                        rep.quarantined_manifests.join(", ")
+                    );
+                }
             } else {
                 println!(
                     "CORRUPT — {} missing, {} corrupt blob(s).",

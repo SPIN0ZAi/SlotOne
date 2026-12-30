@@ -104,6 +104,9 @@ pub struct VerifyReport {
     pub blobs_checked: usize,
     pub missing_blobs: Vec<String>,
     pub corrupt_blobs: Vec<String>,
+    /// Corrupt or empty snapshot manifests moved to `quarantine/<game_id>/`.
+    #[serde(default)]
+    pub quarantined_manifests: Vec<String>,
     pub ok: bool,
 }
 
@@ -183,6 +186,73 @@ impl Vault {
     pub fn try_game_tombstones_path(&self, game_id: &str) -> Result<PathBuf> {
         let valid = validate_vault_id(game_id)?;
         Ok(self.tombstones_dir().join(format!("{valid}.json")))
+    }
+
+    pub fn quarantine_dir(&self) -> PathBuf {
+        self.root.join("quarantine")
+    }
+
+    pub fn try_game_quarantine_dir(&self, game_id: &str) -> Result<PathBuf> {
+        let valid = validate_vault_id(game_id)?;
+        Ok(self.quarantine_dir().join(valid))
+    }
+
+    fn quarantine_manifest_file(&self, valid_gid: &str, src_path: &Path) -> Result<PathBuf> {
+        let qdir = self.try_game_quarantine_dir(valid_gid)?;
+        fs::create_dir_all(&qdir).map_err(|e| io_err(&qdir, e))?;
+        let fname = src_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("corrupt.json");
+        let stem = src_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("corrupt");
+        let mut dest = qdir.join(fname);
+        let mut suffix = 1usize;
+        while dest.exists() {
+            dest = qdir.join(format!("{stem}-{suffix}.json"));
+            suffix += 1;
+        }
+        fs::rename(src_path, &dest).map_err(|e| io_err(&dest, e))?;
+        eprintln!(
+            "slotone: quarantined corrupt snapshot manifest '{}' -> '{}'",
+            src_path.display(),
+            dest.display()
+        );
+        Ok(dest)
+    }
+
+    /// List previously quarantined snapshot manifests (`<game_id>/<filename>`), sorted.
+    pub fn list_quarantined(&self) -> Result<Vec<String>> {
+        let mut items = Vec::new();
+        let qroot = self.quarantine_dir();
+        if !qroot.exists() {
+            return Ok(items);
+        }
+        for game_entry in fs::read_dir(&qroot).map_err(|e| io_err(&qroot, e))? {
+            let game_entry = game_entry.map_err(|e| io_err(&qroot, e))?;
+            if !game_entry
+                .file_type()
+                .map_err(|e| io_err(game_entry.path(), e))?
+                .is_dir()
+            {
+                continue;
+            }
+            let gid = game_entry.file_name().to_string_lossy().into_owned();
+            validate_vault_id(&gid)?;
+            for f_entry in
+                fs::read_dir(game_entry.path()).map_err(|e| io_err(game_entry.path(), e))?
+            {
+                let f_entry = f_entry.map_err(|e| io_err(game_entry.path(), e))?;
+                if f_entry.path().is_file() {
+                    let fname = f_entry.file_name().to_string_lossy().into_owned();
+                    items.push(format!("{gid}/{fname}"));
+                }
+            }
+        }
+        items.sort();
+        Ok(items)
     }
 
     pub fn game_snapshots_dir(&self, game_id: &str) -> PathBuf {
@@ -317,9 +387,43 @@ impl Vault {
         Ok(ids)
     }
 
+    fn parse_or_quarantine_snapshot(
+        &self,
+        valid_gid: &str,
+        expected_sid: &str,
+        path: &Path,
+    ) -> Result<Option<SnapshotMeta>> {
+        let raw = fs::read_to_string(path).map_err(|e| io_err(path, e))?;
+        let meta: SnapshotMeta = if raw.trim().is_empty() {
+            self.quarantine_manifest_file(valid_gid, path)?;
+            return Ok(None);
+        } else {
+            match serde_json::from_str(&raw) {
+                Ok(parsed) => parsed,
+                Err(_) => {
+                    self.quarantine_manifest_file(valid_gid, path)?;
+                    return Ok(None);
+                }
+            }
+        };
+        meta.validate()?;
+        if meta.game_id != valid_gid || meta.id != expected_sid {
+            return Err(SlotOneError::UnsafePath(format!(
+                "snapshot manifest identity mismatch in '{}': expected {valid_gid}/{expected_sid}, found {}/{}",
+                path.display(),
+                meta.game_id,
+                meta.id
+            )));
+        }
+        Ok(Some(meta))
+    }
+
     /// List snapshots for a game, newest first, validating every manifest ID, path & hash.
+    /// Empty or syntactically corrupt JSON files are quarantined under `quarantine/<game_id>/`
+    /// so one broken manifest never locks history or cleanup.
     pub fn list_snapshots(&self, game_id: &str) -> Result<Vec<SnapshotMeta>> {
-        let dir = self.try_game_snapshots_dir(game_id)?;
+        let valid_gid = validate_vault_id(game_id)?;
+        let dir = self.try_game_snapshots_dir(valid_gid)?;
         if !dir.exists() {
             return Ok(Vec::new());
         }
@@ -333,18 +437,9 @@ impl Vault {
                     .and_then(|s| s.to_str())
                     .ok_or_else(|| SlotOneError::UnsafePath(path.display().to_string()))?;
                 validate_vault_id(stem)?;
-                let raw = fs::read_to_string(&path).map_err(|e| io_err(&path, e))?;
-                let meta: SnapshotMeta = serde_json::from_str(&raw)?;
-                meta.validate()?;
-                if meta.game_id != game_id || meta.id != stem {
-                    return Err(SlotOneError::UnsafePath(format!(
-                        "snapshot manifest identity mismatch in '{}': expected {game_id}/{stem}, found {}/{}",
-                        path.display(),
-                        meta.game_id,
-                        meta.id
-                    )));
+                if let Some(meta) = self.parse_or_quarantine_snapshot(valid_gid, stem, &path)? {
+                    snaps.push(meta);
                 }
-                snaps.push(meta);
             }
         }
         snaps.sort_by(|a, b| {
@@ -366,16 +461,12 @@ impl Vault {
                 "{game_id}/{snapshot_id}"
             )));
         }
-        let raw = fs::read_to_string(&path).map_err(|e| io_err(&path, e))?;
-        let meta: SnapshotMeta = serde_json::from_str(&raw)?;
-        meta.validate()?;
-        if meta.game_id != valid_gid || meta.id != valid_sid {
-            return Err(SlotOneError::UnsafePath(format!(
-                "snapshot manifest identity mismatch: expected {valid_gid}/{valid_sid}, found {}/{}",
-                meta.game_id, meta.id
-            )));
+        match self.parse_or_quarantine_snapshot(valid_gid, valid_sid, &path)? {
+            Some(meta) => Ok(meta),
+            None => Err(SlotOneError::CorruptVault(format!(
+                "corrupt or empty snapshot manifest '{valid_gid}/{valid_sid}' was quarantined"
+            ))),
         }
-        Ok(meta)
     }
 
     pub fn toggle_pin(
@@ -551,12 +642,14 @@ impl Vault {
             }
         }
 
+        let quarantined_manifests = self.list_quarantined()?;
         let ok = missing_blobs.is_empty() && corrupt_blobs.is_empty();
         Ok(VerifyReport {
             snapshots_checked,
             blobs_checked: needed.len(),
             missing_blobs,
             corrupt_blobs,
+            quarantined_manifests,
             ok,
         })
     }
