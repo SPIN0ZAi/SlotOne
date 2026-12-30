@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -12,7 +12,7 @@ use slotone_core::{
     discover_installed_games, export_rescue_pack, format_bytes, format_unix_utc,
     inspect_rescue_pack, inspect_save_install, launch_game_target, link_save_to_game,
     make_custom_game, normalize_match_key, restore_rescue_pack, restore_snapshot, scan_all,
-    sync_vaults,
+    sync_vaults_cancellable,
 };
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
@@ -59,6 +59,7 @@ struct UiContext {
     launch_map: Arc<Mutex<HashMap<String, LaunchTarget>>>,
     local_info_cache: Arc<Mutex<HashMap<String, LocalGameInfo>>>,
     initial_nxm: Arc<Mutex<Option<String>>>,
+    op_cancels: Arc<Mutex<HashMap<u64, Arc<AtomicBool>>>>,
     proxy: EventLoopProxy<UserEvent>,
 }
 
@@ -132,6 +133,7 @@ pub fn run_gui(
         launch_map: Arc::new(Mutex::new(HashMap::new())),
         local_info_cache: Arc::new(Mutex::new(HashMap::new())),
         initial_nxm: Arc::new(Mutex::new(initial_nxm)),
+        op_cancels: Arc::new(Mutex::new(HashMap::new())),
         proxy: proxy.clone(),
     });
 
@@ -193,10 +195,125 @@ pub fn run_gui(
         .with_html(html)
         .with_ipc_handler(move |req| {
             let body = req.body().to_string();
-            let reply = handle_ipc(&body, &ctx_ipc);
-            let encoded = serde_json::to_string(&reply).unwrap_or_else(|_| "\"\"".to_string());
-            let script = format!("window.__slotoneReceive && window.__slotoneReceive({encoded});");
-            let _ = ctx_ipc.proxy.send_event(UserEvent::EvalScript(script));
+            let Ok(msg) = serde_json::from_str::<Value>(&body) else {
+                send_ipc_reply(
+                    &ctx_ipc.proxy,
+                    json!({ "id": null, "ok": false, "error": "Invalid JSON IPC message" }),
+                );
+                return;
+            };
+            let req_id = msg.get("id").cloned().unwrap_or(Value::Null);
+            let req_num = req_id.as_u64();
+            let action = msg.get("action").and_then(|v| v.as_str()).unwrap_or("");
+
+            if action == "cancel_op" {
+                let target_id = msg.get("opId").and_then(|v| v.as_u64());
+                let mut cancelled = 0usize;
+                if let Ok(guard) = ctx_ipc.op_cancels.lock() {
+                    if let Some(tid) = target_id {
+                        if let Some(flag) = guard.get(&tid) {
+                            flag.store(true, Ordering::Relaxed);
+                            cancelled = 1;
+                        }
+                    } else {
+                        for flag in guard.values() {
+                            flag.store(true, Ordering::Relaxed);
+                            cancelled += 1;
+                        }
+                    }
+                }
+                send_ipc_reply(
+                    &ctx_ipc.proxy,
+                    json!({ "id": req_id, "ok": true, "data": { "cancelledCount": cancelled } }),
+                );
+                return;
+            }
+
+            if action == "preview_rescue" {
+                let Some(zip_path) = rfd::FileDialog::new()
+                    .add_filter("SlotOne Rescue Pack", &["zip"])
+                    .pick_file()
+                else {
+                    send_ipc_reply(
+                        &ctx_ipc.proxy,
+                        json!({ "id": req_id, "ok": true, "data": { "cancelled": true } }),
+                    );
+                    return;
+                };
+                let proxy = ctx_ipc.proxy.clone();
+                let cancels = ctx_ipc.op_cancels.clone();
+                let cancel = Arc::new(AtomicBool::new(false));
+                if let Some(n) = req_num
+                    && let Ok(mut g) = cancels.lock()
+                {
+                    g.insert(n, Arc::clone(&cancel));
+                }
+                emit_event(
+                    &proxy,
+                    &json!({ "type": "op_progress", "opId": req_num, "action": "preview_rescue", "label": "Inspecting Rescue Pack…", "active": true }),
+                );
+                thread::spawn(move || {
+                    let reply = match inspect_rescue_pack(&zip_path) {
+                        Ok(preview) if !cancel.load(Ordering::Relaxed) => json!({
+                            "id": req_id,
+                            "ok": true,
+                            "data": { "zipPath": zip_path.display().to_string(), "preview": preview }
+                        }),
+                        Ok(_) => {
+                            json!({ "id": req_id, "ok": false, "error": "Cancelled by user." })
+                        }
+                        Err(e) => json!({ "id": req_id, "ok": false, "error": e.to_string() }),
+                    };
+                    if let Some(n) = req_num
+                        && let Ok(mut g) = cancels.lock()
+                    {
+                        g.remove(&n);
+                    }
+                    emit_event(
+                        &proxy,
+                        &json!({ "type": "op_progress", "opId": req_num, "active": false }),
+                    );
+                    send_ipc_reply(&proxy, reply);
+                });
+                return;
+            }
+
+            if is_blocking_worker_action(action) {
+                let ctx_w = Arc::clone(&ctx_ipc);
+                let action_str = action.to_string();
+                let cancel = Arc::new(AtomicBool::new(false));
+                if let Some(n) = req_num
+                    && let Ok(mut g) = ctx_w.op_cancels.lock()
+                {
+                    g.insert(n, Arc::clone(&cancel));
+                }
+                if let Some(label) = operation_progress_label(&action_str) {
+                    emit_event(
+                        &ctx_w.proxy,
+                        &json!({ "type": "op_progress", "opId": req_num, "action": action_str, "label": label, "active": true }),
+                    );
+                }
+                thread::spawn(move || {
+                    let reply = handle_ipc_parsed(&msg, &ctx_w, &cancel);
+                    if let Some(n) = req_num
+                        && let Ok(mut g) = ctx_w.op_cancels.lock()
+                    {
+                        g.remove(&n);
+                    }
+                    if operation_progress_label(&action_str).is_some() {
+                        emit_event(
+                            &ctx_w.proxy,
+                            &json!({ "type": "op_progress", "opId": req_num, "active": false }),
+                        );
+                    }
+                    send_ipc_reply(&ctx_w.proxy, reply);
+                });
+                return;
+            }
+
+            let dummy_cancel = AtomicBool::new(false);
+            let reply = handle_ipc_parsed(&msg, &ctx_ipc, &dummy_cancel);
+            send_ipc_reply(&ctx_ipc.proxy, reply);
         })
         .build(&window)
         .map_err(|e| e.to_string())?;
@@ -218,15 +335,60 @@ pub fn run_gui(
     });
 }
 
-fn handle_ipc(raw: &str, ctx: &UiContext) -> Value {
-    let Ok(msg) = serde_json::from_str::<Value>(raw) else {
-        return json!({ "id": null, "ok": false, "error": "Invalid JSON IPC message" });
-    };
+fn send_ipc_reply(proxy: &EventLoopProxy<UserEvent>, reply: Value) {
+    let encoded = serde_json::to_string(&reply).unwrap_or_else(|_| "\"\"".to_string());
+    let script = format!("window.__slotoneReceive && window.__slotoneReceive({encoded});");
+    let _ = proxy.send_event(UserEvent::EvalScript(script));
+}
+
+pub(crate) fn is_blocking_worker_action(action: &str) -> bool {
+    matches!(
+        action,
+        "scan"
+            | "history"
+            | "snapshot"
+            | "restore"
+            | "restore_and_play"
+            | "pin"
+            | "verify"
+            | "clean"
+            | "sync_folder"
+            | "get_settings"
+            | "launch_game"
+            | "game_details"
+            | "game_files"
+            | "restore_rescue"
+            | "inspect_save_install"
+            | "apply_save_install"
+            | "search_community_saves"
+            | "download_community_save"
+            | "resolve_nxm"
+    )
+}
+
+fn operation_progress_label(action: &str) -> Option<&'static str> {
+    match action {
+        "scan" => Some("Scanning libraries…"),
+        "snapshot" => Some("Saving snapshot…"),
+        "restore" => Some("Restoring save safely…"),
+        "restore_and_play" => Some("Restoring & launching…"),
+        "verify" => Some("Verifying vault blobs…"),
+        "clean" => Some("Cleaning old snapshots…"),
+        "sync_folder" => Some("Syncing vault folder…"),
+        "apply_save_install" => Some("Installing save pack…"),
+        _ => None,
+    }
+}
+
+fn handle_ipc_parsed(msg: &Value, ctx: &UiContext, cancel: &AtomicBool) -> Value {
     let req_id = msg.get("id").cloned().unwrap_or(Value::Null);
     let action = msg.get("action").and_then(|v| v.as_str()).unwrap_or("");
 
     let result: Result<Value, String> = (|| match action {
         "scan" => {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Cancelled by user.".into());
+            }
             let filter = msg.get("source").and_then(|v| v.as_str());
             let custom = CustomGamesFile::load(&ctx.custom_path).map_err(|e| e.to_string())?;
             let settings = AppSettings::load(&ctx.settings_path);
@@ -1119,6 +1281,9 @@ fn handle_ipc(raw: &str, ctx: &UiContext) -> Value {
             Ok(json!({ "opened": true }))
         }
         "snapshot" => {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Cancelled by user.".into());
+            }
             let gid = msg.get("gameId").and_then(|v| v.as_str()).unwrap_or("");
             let name = msg.get("gameName").and_then(|v| v.as_str()).unwrap_or(gid);
             let kind = msg
@@ -1136,6 +1301,9 @@ fn handle_ipc(raw: &str, ctx: &UiContext) -> Value {
             Ok(json!({ "snapshot": meta, "created": created }))
         }
         "restore" => {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Cancelled by user.".into());
+            }
             let gid = msg.get("gameId").and_then(|v| v.as_str()).unwrap_or("");
             let sid = msg.get("snapshotId").and_then(|v| v.as_str()).unwrap_or("");
             let rep =
@@ -1153,10 +1321,16 @@ fn handle_ipc(raw: &str, ctx: &UiContext) -> Value {
             Ok(json!({ "snapshot": meta }))
         }
         "verify" => {
-            let rep = ctx.vault.verify().map_err(|e| e.to_string())?;
+            let rep = ctx
+                .vault
+                .verify_cancellable(cancel)
+                .map_err(|e| e.to_string())?;
             Ok(json!({ "report": rep }))
         }
         "clean" => {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Cancelled by user.".into());
+            }
             let keep = msg.get("keep").and_then(|v| v.as_u64()).unwrap_or(10) as usize;
             let rep = ctx.vault.clean(keep).map_err(|e| e.to_string())?;
             Ok(json!({ "report": rep }))
@@ -1199,7 +1373,8 @@ fn handle_ipc(raw: &str, ctx: &UiContext) -> Value {
             } else {
                 let remote =
                     Vault::open(PathBuf::from(remote_dir.trim())).map_err(|e| e.to_string())?;
-                let rep = sync_vaults(&ctx.vault, &remote).map_err(|e| e.to_string())?;
+                let rep = sync_vaults_cancellable(&ctx.vault, &remote, cancel)
+                    .map_err(|e| e.to_string())?;
                 Ok(json!({ "report": rep }))
             }
         }
@@ -1218,12 +1393,21 @@ fn handle_ipc(raw: &str, ctx: &UiContext) -> Value {
             else {
                 return Ok(json!({ "cancelled": true }));
             };
-            let custom = CustomGamesFile::load(&ctx.custom_path).map_err(|e| e.to_string())?;
-            let saves = scan_all(&custom, &[], None, false);
-            let telem_path = ctx.telemetry_path.clone();
             let custom_path = ctx.custom_path.clone();
+            let telem_path = ctx.telemetry_path.clone();
             let proxy = ctx.proxy.clone();
             thread::spawn(move || {
+                let custom = match CustomGamesFile::load(&custom_path) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        emit_event(
+                            &proxy,
+                            &json!({ "type": "rescue_export_done", "ok": false, "error": e.to_string() }),
+                        );
+                        return;
+                    }
+                };
+                let saves = scan_all(&custom, &[], None, false);
                 let res = export_rescue_pack(
                     &saves,
                     &out_zip,
@@ -1237,10 +1421,7 @@ fn handle_ipc(raw: &str, ctx: &UiContext) -> Value {
                             "total": total,
                             "name": name,
                         });
-                        let enc = serde_json::to_string(&ev).unwrap_or_default();
-                        let _ = proxy.send_event(UserEvent::EvalScript(format!(
-                            "window.__slotoneEvent && window.__slotoneEvent({enc});"
-                        )));
+                        emit_event(&proxy, &ev);
                     },
                 );
                 let ev = match res {
@@ -1249,23 +1430,11 @@ fn handle_ipc(raw: &str, ctx: &UiContext) -> Value {
                         json!({ "type": "rescue_export_done", "ok": false, "error": e.to_string() })
                     }
                 };
-                let enc = serde_json::to_string(&ev).unwrap_or_default();
-                let _ = proxy.send_event(UserEvent::EvalScript(format!(
-                    "window.__slotoneEvent && window.__slotoneEvent({enc});"
-                )));
+                emit_event(&proxy, &ev);
             });
             Ok(json!({ "started": true }))
         }
-        "preview_rescue" => {
-            let Some(zip_path) = rfd::FileDialog::new()
-                .add_filter("SlotOne Rescue Pack", &["zip"])
-                .pick_file()
-            else {
-                return Ok(json!({ "cancelled": true }));
-            };
-            let preview = inspect_rescue_pack(&zip_path).map_err(|e| e.to_string())?;
-            Ok(json!({ "zipPath": zip_path.display().to_string(), "preview": preview }))
-        }
+        "preview_rescue" => unreachable!("handled asynchronously by IPC dispatcher"),
         "restore_rescue" => {
             let zip_str = msg.get("zipPath").and_then(|v| v.as_str()).unwrap_or("");
             if zip_str.trim().is_empty() {
@@ -1675,4 +1844,40 @@ fn open_in_file_manager(dir: &Path) -> Result<(), String> {
         std::process::Command::new("xdg-open").arg(dir).spawn()
     };
     status.map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{APP_JS, INDEX_HTML, is_blocking_worker_action};
+
+    #[test]
+    fn ui_static_xss_and_csp_invariants() {
+        assert!(
+            !APP_JS.contains("innerHTML"),
+            "app.js must not use innerHTML sinks"
+        );
+        assert!(
+            INDEX_HTML.contains("Content-Security-Policy"),
+            "index.html must include a Content-Security-Policy meta header"
+        );
+        assert!(INDEX_HTML.contains("default-src 'none'"));
+        assert!(INDEX_HTML.contains("connect-src 'none'"));
+        for action in [
+            "scan",
+            "history",
+            "snapshot",
+            "restore",
+            "restore_and_play",
+            "verify",
+            "clean",
+            "sync_folder",
+            "inspect_save_install",
+            "apply_save_install",
+        ] {
+            assert!(
+                is_blocking_worker_action(action),
+                "{action} must execute off the WebView UI thread"
+            );
+        }
+    }
 }

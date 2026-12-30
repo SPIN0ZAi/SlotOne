@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -831,9 +832,17 @@ impl Vault {
     /// Deep integrity check: verifies every snapshot's referenced blobs exist and decompress
     /// to their recorded SHA-256 hash.
     pub fn verify(&self) -> Result<VerifyReport> {
+        self.verify_cancellable(&AtomicBool::new(false))
+    }
+
+    /// Deep integrity check with cooperative cancellation support for background UI workers.
+    pub fn verify_cancellable(&self, cancel: &AtomicBool) -> Result<VerifyReport> {
         let mut needed: BTreeSet<String> = BTreeSet::new();
         let mut snapshots_checked = 0usize;
         for gid in self.list_game_ids()? {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(SlotOneError::Cancelled);
+            }
             for snap in self.list_snapshots(&gid)? {
                 snapshots_checked += 1;
                 for f in snap.files {
@@ -845,6 +854,9 @@ impl Vault {
         let mut missing_blobs = Vec::new();
         let mut corrupt_blobs = Vec::new();
         for sha in &needed {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(SlotOneError::Cancelled);
+            }
             let p = self.try_blob_path(sha)?;
             if !p.exists() {
                 missing_blobs.push(sha.clone());

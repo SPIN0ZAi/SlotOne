@@ -1488,4 +1488,18 @@ fn sync_verifies_copied_blobs_and_propagates_pins_and_notes() {
         "unpin update must propagate back across sync"
     );
     assert_eq!(a_snap.note.as_deref(), Some("Cleared postgame"));
+
+    // 5. Cancellable verify & sync abort cleanly when signalled without mutating vaults
+    use std::sync::atomic::AtomicBool;
+    let cancel = AtomicBool::new(true);
+    assert!(matches!(
+        vault_a.verify_cancellable(&cancel),
+        Err(slotone_core::SlotOneError::Cancelled)
+    ));
+    let vault_c = Vault::open(tmp.path().join("vault_c")).unwrap();
+    assert!(matches!(
+        slotone_core::sync_vaults_cancellable(&vault_a, &vault_c, &cancel),
+        Err(slotone_core::SlotOneError::Cancelled)
+    ));
+    assert!(vault_c.list_snapshots("rpg").unwrap().is_empty());
 }

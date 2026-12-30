@@ -35,6 +35,9 @@ pub enum SlotOneError {
 
     #[error("Manifest parse error: {0}")]
     ManifestParse(String),
+
+    #[error("Operation cancelled")]
+    Cancelled,
 }
 
 pub type Result<T> = std::result::Result<T, SlotOneError>;

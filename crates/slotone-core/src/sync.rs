@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -46,6 +47,18 @@ pub struct SyncReport {
 /// Security: validates every `game_id`, `snapshot_id`, tombstone, relative path, and SHA-256
 /// hash loaded from both vaults BEFORE copying any blobs or writing/deleting any metadata.
 pub fn sync_vaults(local: &Vault, remote: &Vault) -> Result<SyncReport> {
+    sync_vaults_cancellable(local, remote, &AtomicBool::new(false))
+}
+
+/// Cancellable variant of `sync_vaults` for responsive background UI tasks.
+pub fn sync_vaults_cancellable(
+    local: &Vault,
+    remote: &Vault,
+    cancel: &AtomicBool,
+) -> Result<SyncReport> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(SlotOneError::Cancelled);
+    }
     let _locks = Vault::lock_two(local, remote)?;
     let mut pushed_blobs = 0usize;
     let mut pulled_blobs = 0usize;
@@ -81,6 +94,9 @@ pub fn sync_vaults(local: &Vault, remote: &Vault) -> Result<SyncReport> {
     }
 
     // Build validated union of deletion tombstones across both vaults.
+    if cancel.load(Ordering::Relaxed) {
+        return Err(SlotOneError::Cancelled);
+    }
     let mut merged_tombstones: BTreeMap<String, BTreeMap<String, DeletionTombstone>> =
         BTreeMap::new();
     for gid in &game_ids {
@@ -164,6 +180,9 @@ pub fn sync_vaults(local: &Vault, remote: &Vault) -> Result<SyncReport> {
     }
 
     for sha in &need_on_remote {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(SlotOneError::Cancelled);
+        }
         if !remote_blobs.contains_key(sha)
             && let Some(src) = local_blobs.get(sha)
         {
@@ -173,6 +192,9 @@ pub fn sync_vaults(local: &Vault, remote: &Vault) -> Result<SyncReport> {
         }
     }
     for sha in &need_on_local {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(SlotOneError::Cancelled);
+        }
         if !local_blobs.contains_key(sha)
             && let Some(src) = remote_blobs.get(sha)
         {
