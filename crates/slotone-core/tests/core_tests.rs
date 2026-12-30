@@ -466,3 +466,110 @@ fn rescue_pack_portability_roundtrip_and_zip_slip_guard() {
     assert_eq!(evil_rep.skipped_entries.len(), 1);
     assert!(!tmp.path().join("escape.txt").exists());
 }
+
+/// Verifies Phase 1 Smart Save Installer: wrapper stripping, README/noise filtering,
+/// executable/script malware blocking, foreign profile-ID remapping, FromSoftware lock warning,
+/// pre-apply Vault safety snapshot, and 1-click undo back to original save bytes.
+#[test]
+fn smart_save_installer_unwrap_remap_block_and_undo() {
+    use slotone_core::{
+        DiscoveredSave, Vault, apply_save_install, detect_save_lock_warning, inspect_save_install,
+        is_dangerous_extension, is_noise_file, restore_snapshot,
+    };
+
+    assert!(is_dangerous_extension("100%_Save/trainer.EXE"));
+    assert!(is_dangerous_extension("scripts/install.bat"));
+    assert!(!is_dangerous_extension("slot0/ER0000.sl2"));
+    assert!(is_noise_file("100%_Save/ReadMe.txt"));
+    assert!(is_noise_file("__MACOSX/._save.dat"));
+    assert!(detect_save_lock_warning("Elden Ring", &["ER0000.sl2".into()]).is_some());
+    assert!(detect_save_lock_warning("Indie Platformer", &["slot0.sav".into()]).is_none());
+
+    let tmp = tempdir().unwrap();
+    let local_save_root = tmp.path().join("Saved Games/The Last of Us Part I");
+    let local_user_dir = local_save_root.join("users/6144");
+    fs::create_dir_all(&local_user_dir).unwrap();
+    fs::write(local_user_dir.join("savedata.dat"), b"original-progress").unwrap();
+
+    let target = DiscoveredSave {
+        game_id: "tlou-part-1".into(),
+        game_name: "The Last of Us Part I".into(),
+        source_kind: "saved-games".into(),
+        source_app: "Saved Games".into(),
+        external_id: None,
+        path: local_save_root.clone(),
+        exists: true,
+        file_count: 1,
+        total_bytes: 17,
+        last_modified_unix: Some(1_700_000_000),
+        playtime: None,
+        cover_url: None,
+        cover_local_path: None,
+        note: None,
+    };
+
+    // Build a messy community ZIP with outer wrapper, foreign SteamID folder, README, and evil .exe
+    let archive_path = tmp.path().join("The_Last_of_Us_Part_I_100%_Save_v2.zip");
+    {
+        let mut zw = zip::ZipWriter::new(fs::File::create(&archive_path).unwrap());
+        let opts = zip::write::SimpleFileOptions::default();
+        zw.start_file("100% Save by Someone/README.txt", opts)
+            .unwrap();
+        std::io::Write::write_all(&mut zw, b"put this in saved games").unwrap();
+        zw.start_file("100% Save by Someone/helper.exe", opts)
+            .unwrap();
+        std::io::Write::write_all(&mut zw, b"MZ-not-safe").unwrap();
+        zw.start_file(
+            "100% Save by Someone/users/76561199999999999/savedata.dat",
+            opts,
+        )
+        .unwrap();
+        std::io::Write::write_all(&mut zw, b"100-percent-save!").unwrap();
+        zw.start_file("../../escape.sav", opts).unwrap();
+        std::io::Write::write_all(&mut zw, b"zip-slip").unwrap();
+        zw.finish().unwrap();
+    }
+
+    let preview = inspect_save_install(&archive_path, std::slice::from_ref(&target), None).unwrap();
+    assert_eq!(preview.source_kind, "zip");
+    assert_eq!(preview.total_staged_files, 1);
+    assert_eq!(
+        preview.blocked_dangerous,
+        vec!["100% Save by Someone/helper.exe"]
+    );
+    assert_eq!(
+        preview.skipped_noise,
+        vec!["100% Save by Someone/README.txt"]
+    );
+    assert!(preview.lock_warning.is_some());
+    assert_eq!(preview.candidates.len(), 1);
+
+    let best = &preview.candidates[0];
+    assert_eq!(best.game_id, "tlou-part-1");
+    assert!(best.confidence >= 50);
+    assert_eq!(
+        best.remapped_ids,
+        vec![("76561199999999999".to_string(), "6144".to_string())]
+    );
+    assert_eq!(best.file_mappings[0].dest_rel, "users/6144/savedata.dat");
+
+    let vault = Vault::open(tmp.path().join("vault")).unwrap();
+    let rep = apply_save_install(&archive_path, &target, Some(&vault), true).unwrap();
+    assert_eq!(rep.files_installed, 1);
+    assert!(rep.safety_snapshot_id.is_some());
+    assert!(!local_save_root.join("100% Save by Someone").exists());
+    assert!(!local_save_root.join("helper.exe").exists());
+    assert!(!tmp.path().join("escape.sav").exists());
+    assert_eq!(
+        fs::read(local_user_dir.join("savedata.dat")).unwrap(),
+        b"100-percent-save!"
+    );
+
+    // One-click undo via the auto pre-apply safety snapshot restores original bytes
+    let undo_id = rep.safety_snapshot_id.unwrap();
+    restore_snapshot(&vault, &target.game_id, &undo_id, None, false).unwrap();
+    assert_eq!(
+        fs::read(local_user_dir.join("savedata.dat")).unwrap(),
+        b"original-progress"
+    );
+}

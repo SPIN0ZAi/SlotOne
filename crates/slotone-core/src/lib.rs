@@ -2,6 +2,7 @@
 
 pub mod discovery;
 pub mod error;
+pub mod installer;
 pub mod launcher;
 pub mod manifest;
 pub mod path_safety;
@@ -12,6 +13,11 @@ pub mod sync;
 
 pub use discovery::{DiscoveredSave, humanize_game_title, make_custom_game, scan_all};
 pub use error::{Result, SlotOneError};
+pub use installer::{
+    SaveFileMapping, SaveInstallCandidate, SaveInstallPreview, SaveInstallReport,
+    apply_save_install, detect_save_lock_warning, inspect_save_install, is_dangerous_extension,
+    is_noise_file,
+};
 pub use launcher::{
     InstalledGame, LaunchTarget, clean_installed_game_title, discover_installed_games,
     launch_game_target, link_save_to_game, normalize_match_key,
