@@ -166,8 +166,304 @@
       } else {
         done.textContent = `Restore failed: ${ev.error}`;
       }
+    } else if (ev.type === "drag_state") {
+      document.getElementById("drop-overlay").classList.toggle("hidden", !ev.active);
+    } else if (ev.type === "file_dropped") {
+      document.getElementById("drop-overlay").classList.add("hidden");
+      const first = (ev.paths || [])[0];
+      if (first) {
+        const lockGid = !document.getElementById("detail-drawer").classList.contains("hidden") && selectedGame && selectedGame.hasSave !== false
+          ? selectedGame.gameId
+          : null;
+        openInstallModal(first, lockGid);
+      }
+    } else if (ev.type === "save_inspect_done" || ev.type === "community_download_done" || ev.type === "nxm_ready") {
+      document.getElementById("install-busy").classList.add("hidden");
+      if (ev.ok && ev.preview) {
+        renderInstallPreview(ev.preview);
+      } else {
+        const alerts = document.getElementById("install-alerts");
+        alerts.innerHTML = "";
+        const box = document.createElement("div");
+        box.className = "install-alert danger";
+        box.textContent = ev.error || "Could not inspect save archive.";
+        alerts.appendChild(box);
+        if (ev.type === "nxm_ready" && ev.link) {
+          const hint = document.createElement("div");
+          hint.className = "install-alert warn";
+          hint.textContent = `Received Nexus link for ${ev.link.game_domain} (mod #${ev.link.mod_id}, file #${ev.link.file_id}). Add your Nexus Mods personal API key in Settings or download the archive and drop it here.`;
+          alerts.appendChild(hint);
+        }
+      }
+    } else if (ev.type === "save_apply_done") {
+      document.getElementById("install-busy").classList.add("hidden");
+      const done = document.getElementById("install-done-box");
+      done.classList.remove("hidden");
+      done.innerHTML = "";
+      if (ev.ok && ev.report) {
+        const r = ev.report;
+        document.getElementById("install-preview-box").classList.add("hidden");
+        const title = document.createElement("strong");
+        title.textContent = `Installed ${r.files_installed} file(s) for ${r.game_name}!`;
+        const meta = document.createElement("div");
+        meta.style.marginTop = "4px";
+        meta.style.fontSize = "12px";
+        meta.textContent = `${formatBytes(r.bytes_installed)} written → ${r.target_path}`;
+        done.append(title, meta);
+        if (r.safety_snapshot_id) {
+          const undoRow = document.createElement("div");
+          undoRow.style.marginTop = "10px";
+          const undoBtn = document.createElement("button");
+          undoBtn.type = "button";
+          undoBtn.className = "btn-glass-sm";
+          undoBtn.textContent = "Undo & Restore Original Save";
+          undoBtn.addEventListener("click", async () => {
+            try {
+              await ipc("restore", { gameId: r.game_id, snapshotId: r.safety_snapshot_id });
+              showToast(`Restored original save for ${r.game_name}.`);
+              undoBtn.disabled = true;
+              undoBtn.textContent = "Original Restored ✓";
+              await scan(false);
+            } catch (err) {
+              showToast(`Undo failed: ${err.message}`);
+            }
+          });
+          undoRow.appendChild(undoBtn);
+          done.appendChild(undoRow);
+        }
+        showToast(`Save installed for ${r.game_name}!`);
+        scan(false);
+      } else {
+        done.textContent = `Install failed: ${ev.error || "Unknown error"}`;
+      }
+    } else if (ev.type === "community_saves_done") {
+      if (selectedGame && selectedGame.gameId === ev.gameId) {
+        renderCommunitySaves(selectedGame, ev.result);
+      }
     }
   };
+
+  let installSourcePath = null;
+  let installCandidates = [];
+  let loadedCommunityGameId = null;
+
+  function openInstallModal(sourcePath = null, targetGameId = null) {
+    const dlg = document.getElementById("install-save-dialog");
+    document.getElementById("install-alerts").innerHTML = "";
+    document.getElementById("install-preview-box").classList.add("hidden");
+    document.getElementById("install-done-box").classList.add("hidden");
+    document.getElementById("install-busy").classList.add("hidden");
+    if (!dlg.open) dlg.showModal();
+    if (sourcePath) {
+      installSourcePath = sourcePath;
+      document.getElementById("install-busy").classList.remove("hidden");
+      document.getElementById("install-busy-label").textContent = "Scanning archive safely & matching your library…";
+      ipc("inspect_save_install", { sourcePath, targetGameId }).catch((err) => {
+        document.getElementById("install-busy").classList.add("hidden");
+        showToast(`Inspect error: ${err.message}`);
+      });
+    }
+  }
+
+  function renderInstallPreview(preview) {
+    installSourcePath = preview.source_path;
+    const alerts = document.getElementById("install-alerts");
+    alerts.innerHTML = "";
+    if (preview.blocked_dangerous && preview.blocked_dangerous.length) {
+      const box = document.createElement("div");
+      box.className = "install-alert danger";
+      box.textContent = `Blocked ${preview.blocked_dangerous.length} executable/script file(s) for your safety: ${preview.blocked_dangerous.join(", ")}`;
+      alerts.appendChild(box);
+    }
+    if (preview.lock_warning) {
+      const box = document.createElement("div");
+      box.className = "install-alert warn";
+      box.textContent = preview.lock_warning;
+      alerts.appendChild(box);
+    }
+
+    const candidates = preview.candidates || [];
+    installCandidates = candidates;
+    const select = document.getElementById("install-target-select");
+    select.innerHTML = "";
+    if (!candidates.length) {
+      // Fall back to all save-bearing games so the user can always pick manually
+      allGames.filter((g) => g.hasSave !== false).forEach((g) => {
+        installCandidates.push({
+          game_id: g.gameId,
+          game_name: g.gameName,
+          source_app: g.sourceApp || g.sourceKind,
+          target_path: g.path,
+          confidence: 0,
+          reasons: ["Manual selection (no automatic match)"],
+          stripped_wrappers: [],
+          remapped_ids: [],
+          file_mappings: [],
+        });
+      });
+    }
+
+    installCandidates.forEach((c, idx) => {
+      const opt = document.createElement("option");
+      opt.value = String(idx);
+      const badge = c.confidence > 0 ? `${c.confidence}% · ` : "";
+      opt.textContent = `${badge}${c.game_name} (${c.source_app})`;
+      select.appendChild(opt);
+    });
+
+    const summary = document.getElementById("install-summary");
+    summary.textContent = `${preview.source_kind.toUpperCase()} · ${preview.total_staged_files} safe file(s) · ${formatBytes(preview.total_bytes)}${preview.skipped_noise.length ? ` · Skipped ${preview.skipped_noise.length} README/junk` : ""}`;
+    document.getElementById("install-preview-box").classList.remove("hidden");
+    updateInstallCandidateDetails(0);
+  }
+
+  function updateInstallCandidateDetails(idx) {
+    const c = installCandidates[idx];
+    if (!c) return;
+    const chips = document.getElementById("install-reasons");
+    chips.innerHTML = "";
+    (c.reasons || []).forEach((r) => {
+      const sp = document.createElement("span");
+      sp.className = "chip chip-ok";
+      sp.textContent = r;
+      chips.appendChild(sp);
+    });
+    (c.stripped_wrappers || []).forEach((w) => {
+      const sp = document.createElement("span");
+      sp.className = "chip";
+      sp.textContent = `Stripped: ${w}/`;
+      chips.appendChild(sp);
+    });
+    (c.remapped_ids || []).forEach(([from, to]) => {
+      const sp = document.createElement("span");
+      sp.className = "chip";
+      sp.textContent = `ID: ${from} → ${to}`;
+      chips.appendChild(sp);
+    });
+    document.getElementById("install-dest-path").textContent = `Target: ${c.target_path}`;
+    const list = document.getElementById("install-file-list");
+    list.innerHTML = "";
+    const files = c.file_mappings || [];
+    if (!files.length) {
+      const note = document.createElement("div");
+      note.className = "muted";
+      note.style.fontSize = "11.5px";
+      note.textContent = "Preview mapping will be computed automatically when you apply.";
+      list.appendChild(note);
+    } else {
+      files.slice(0, 50).forEach((m) => {
+        const row = document.createElement("div");
+        row.className = "rescue-row";
+        const left = document.createElement("span");
+        left.textContent = m.archive_rel;
+        const right = document.createElement("code");
+        right.textContent = `→ ${m.dest_rel} (${formatBytes(m.size_bytes)})`;
+        row.append(left, right);
+        list.appendChild(row);
+      });
+      if (files.length > 50) {
+        const more = document.createElement("div");
+        more.className = "muted";
+        more.style.fontSize = "11px";
+        more.textContent = `+ ${files.length - 50} more file(s)…`;
+        list.appendChild(more);
+      }
+    }
+  }
+
+  function loadCommunitySavesForGame(g, force = false) {
+    if (!g) return;
+    if (!force && loadedCommunityGameId === g.gameId) return;
+    loadedCommunityGameId = g.gameId;
+    const status = document.getElementById("comm-status");
+    const list = document.getElementById("comm-list");
+    status.textContent = `Searching GameBanana & open-source save repositories for ${g.gameName}…`;
+    list.innerHTML = "";
+    ipc("search_community_saves", {
+      gameId: g.gameId,
+      gameName: g.gameName,
+      sourceKind: g.sourceKind,
+      externalId: g.externalId || null,
+    }).catch((err) => {
+      status.textContent = `Search failed: ${err.message}`;
+    });
+  }
+
+  function renderCommunitySaves(g, result) {
+    const status = document.getElementById("comm-status");
+    const list = document.getElementById("comm-list");
+    list.innerHTML = "";
+    const items = (result && result.items) || [];
+    const provs = ((result && result.providers_checked) || []).join(", ");
+    status.textContent = items.length
+      ? `Found ${items.length} save pack(s) across ${provs}. Downloads open the safety preview first.`
+      : `No direct save packs found on ${provs}. Try the Nexus Mods / GameBanana search buttons above, then drop the file here!`;
+
+    if (result && result.notes && result.notes.length) {
+      const note = document.createElement("div");
+      note.className = "muted";
+      note.style.fontSize = "11px";
+      note.textContent = result.notes.join(" · ");
+      list.appendChild(note);
+    }
+
+    items.forEach((item) => {
+      const card = document.createElement("div");
+      card.className = "comm-card";
+      const info = document.createElement("div");
+      info.className = "comm-info";
+      const title = document.createElement("div");
+      title.className = "comm-title";
+      title.textContent = item.title;
+      const meta = document.createElement("div");
+      meta.className = "comm-meta";
+      const pChip = document.createElement("span");
+      pChip.className = "chip";
+      pChip.textContent = item.provider;
+      meta.appendChild(pChip);
+      const parts = [item.author];
+      if (item.size_bytes) parts.push(formatBytes(item.size_bytes));
+      if (item.likes) parts.push(`♥ ${item.likes}`);
+      if (item.note) parts.push(item.note);
+      const txt = document.createElement("span");
+      txt.textContent = parts.join(" · ");
+      meta.appendChild(txt);
+      info.append(title, meta);
+
+      const acts = document.createElement("div");
+      acts.className = "comm-actions";
+      const pgBtn = document.createElement("button");
+      pgBtn.type = "button";
+      pgBtn.className = "btn-glass-sm";
+      pgBtn.style.padding = "5px 9px";
+      pgBtn.style.fontSize = "11.5px";
+      pgBtn.textContent = "Page ↗";
+      pgBtn.addEventListener("click", () => ipc("open_url", { url: item.page_url }).catch((e) => showToast(e.message)));
+
+      const dlBtn = document.createElement("button");
+      dlBtn.type = "button";
+      dlBtn.className = "btn-coral";
+      dlBtn.style.padding = "5px 11px";
+      dlBtn.style.fontSize = "11.5px";
+      dlBtn.textContent = "Install";
+      dlBtn.addEventListener("click", () => {
+        openInstallModal(null, g.hasSave !== false ? g.gameId : null);
+        document.getElementById("install-busy").classList.remove("hidden");
+        document.getElementById("install-busy-label").textContent = `Downloading from ${item.provider} & checking safety…`;
+        ipc("download_community_save", {
+          item,
+          targetGameId: g.hasSave !== false ? g.gameId : null,
+        }).catch((err) => {
+          document.getElementById("install-busy").classList.add("hidden");
+          showToast(`Download failed: ${err.message}`);
+        });
+      });
+
+      acts.append(pgBtn, dlBtn);
+      card.append(info, acts);
+      list.appendChild(card);
+    });
+  }
 
   let pendingRescueZip = null;
   function launchConfetti() {
@@ -771,8 +1067,9 @@
         const acts = document.createElement("div"); acts.className = "list-actions";
         if (g.favorite) {
           const fc = document.createElement("span"); fc.className = "chip chip-fav"; fc.textContent = "★";
-          top.appendChild(fc);
-        } else if (g.canPlay) {
+          acts.appendChild(fc);
+        }
+        if (g.canPlay) {
           const pb = document.createElement("button"); pb.type = "button"; pb.className = "btn-coral"; pb.style.padding = "6px 11px"; pb.textContent = "▶";
           pb.title = "Play Game"; pb.addEventListener("click", (e) => { e.stopPropagation(); launchGame(g); }); acts.appendChild(pb);
         }
@@ -930,6 +1227,11 @@
     document.getElementById("meta-path").textContent = g.path;
 
     renderStoreMeta(g, null);
+    loadedCommunityGameId = null;
+    document.getElementById("comm-status").textContent = "Click Refresh or open this tab to browse community saves.";
+    document.getElementById("comm-list").innerHTML = "";
+    const activeDtab = document.querySelector(".dtab.active");
+    if (activeDtab && activeDtab.dataset.dtab === "community") loadCommunitySavesForGame(g, true);
     await Promise.all([loadHistory(g), loadSaveFiles(g), loadGameDetails(g)]);
   }
 
@@ -1009,10 +1311,7 @@
         `;
         if (s.note) { const n = document.createElement("div"); n.className = "snap-note"; n.textContent = s.note; card.appendChild(n); }
         const actions = document.createElement("div"); actions.className = "snap-actions";
-        if (g.favorite) {
-          const fc = document.createElement("span"); fc.className = "chip chip-fav"; fc.textContent = "★";
-          top.appendChild(fc);
-        } else if (g.canPlay) {
+        if (g.canPlay) {
           const lp = document.createElement("button"); lp.type = "button"; lp.className = "btn-coral"; lp.style.padding = "5px 12px";
           lp.textContent = "▶ Load & Play";
           lp.title = "Safely backs up current save, restores this snapshot, and launches the game";
@@ -1088,6 +1387,15 @@
     try {
       const s = await ipc("get_settings");
       document.getElementById("sgdb-key-input").value = s.steamgriddbApiKey || "";
+      document.getElementById("nexus-key-input").value = s.nexusApiKey || "";
+      const nxmBtn = document.getElementById("btn-toggle-nxm");
+      nxmBtn.textContent = s.nxmRegistered ? "Unregister nxm:// Handler" : "Register nxm:// Handler";
+      nxmBtn.dataset.registered = s.nxmRegistered ? "1" : "0";
+      const nSt = document.getElementById("nexus-status");
+      nSt.textContent = s.nxmRegistered
+        ? "nxm:// handler is active for your Windows account."
+        : "nxm:// handler not registered (you can always drag & drop downloaded files anytime).";
+      nSt.classList.remove("hidden");
 
       const gdList = document.getElementById("game-dirs-list");
       const dirs = s.gameInstallDirs || [];
@@ -1190,9 +1498,63 @@
   document.getElementById("sort-select").addEventListener("change", (e) => { sortMode = e.target.value; renderLibrary(); });
   document.getElementById("view-grid").addEventListener("click", () => { viewMode = "grid"; document.getElementById("view-grid").classList.add("active"); document.getElementById("view-list").classList.remove("active"); renderLibrary(); });
   document.getElementById("view-list").addEventListener("click", () => { viewMode = "list"; document.getElementById("view-list").classList.add("active"); document.getElementById("view-grid").classList.remove("active"); renderLibrary(); });
+  document.getElementById("btn-install-open").addEventListener("click", () => openInstallModal(null, null));
+  document.getElementById("btn-install-close").addEventListener("click", () => document.getElementById("install-save-dialog").close());
+  document.getElementById("btn-install-cancel").addEventListener("click", () => document.getElementById("install-save-dialog").close());
+  document.getElementById("btn-install-pick-file").addEventListener("click", async () => {
+    try {
+      const p = await ipc("pick_save_source", { mode: "file" });
+      if (p.path) openInstallModal(p.path, null);
+    } catch (err) { showToast(err.message); }
+  });
+  document.getElementById("btn-install-pick-folder").addEventListener("click", async () => {
+    try {
+      const p = await ipc("pick_save_source", { mode: "folder" });
+      if (p.path) openInstallModal(p.path, null);
+    } catch (err) { showToast(err.message); }
+  });
+  document.getElementById("install-target-select").addEventListener("change", (e) => {
+    updateInstallCandidateDetails(parseInt(e.target.value || "0", 10));
+  });
+  document.getElementById("btn-install-confirm").addEventListener("click", async () => {
+    const idx = parseInt(document.getElementById("install-target-select").value || "0", 10);
+    const chosen = installCandidates[idx];
+    if (!installSourcePath || !chosen) return;
+    document.getElementById("install-busy").classList.remove("hidden");
+    document.getElementById("install-busy-label").textContent = "Backing up original save & installing…";
+    try {
+      await ipc("apply_save_install", {
+        sourcePath: installSourcePath,
+        gameId: chosen.game_id,
+        createSafety: document.getElementById("install-safety-check").checked,
+      });
+    } catch (err) {
+      document.getElementById("install-busy").classList.add("hidden");
+      showToast(`Install failed: ${err.message}`);
+    }
+  });
+
+  document.getElementById("btn-comm-drop").addEventListener("click", async () => {
+    try {
+      const p = await ipc("pick_save_source", { mode: "file" });
+      if (p.path) openInstallModal(p.path, selectedGame && selectedGame.hasSave !== false ? selectedGame.gameId : null);
+    } catch (err) { showToast(err.message); }
+  });
+  document.getElementById("btn-comm-refresh").addEventListener("click", () => selectedGame && loadCommunitySavesForGame(selectedGame, true));
+  document.getElementById("btn-comm-nexus").addEventListener("click", () => {
+    if (!selectedGame) return;
+    const url = `https://www.nexusmods.com/search/?RH_ModList=nav:true,home:false,type:0,user_id:0,game_id:0,advfilt:true,search%5Bfilename%5D=${encodeURIComponent(selectedGame.gameName + " save")}`;
+    ipc("open_url", { url }).catch((e) => showToast(e.message));
+  });
+  document.getElementById("btn-comm-gb").addEventListener("click", () => {
+    if (!selectedGame) return;
+    const url = `https://gamebanana.com/search?_sModelName=Mod&_sOrder=best_match&_sSearchString=${encodeURIComponent(selectedGame.gameName + " save")}`;
+    ipc("open_url", { url }).catch((e) => showToast(e.message));
+  });
+
   document.getElementById("btn-rescue-open").addEventListener("click", () => openRescueModal(false));
-  document.getElementById("btn-rescue-export-inline").addEventListener("click", () => { openRescueModal(false); startRescueExport(); });
-  document.getElementById("btn-rescue-import-inline").addEventListener("click", () => openRescueModal(true));
+  document.querySelectorAll(".js-rescue-export").forEach((b) => b.addEventListener("click", () => { openRescueModal(false); startRescueExport(); }));
+  document.querySelectorAll(".js-rescue-import").forEach((b) => b.addEventListener("click", () => openRescueModal(true)));
   document.getElementById("btn-rescue-close").addEventListener("click", () => document.getElementById("rescue-dialog").close());
   document.getElementById("btn-rescue-export").addEventListener("click", startRescueExport);
   document.getElementById("btn-rescue-pick").addEventListener("click", pickAndPreviewRescue);
@@ -1285,9 +1647,10 @@
     btn.addEventListener("click", () => {
       document.querySelectorAll(".dtab").forEach((b) => b.classList.toggle("active", b === btn));
       const t = btn.dataset.dtab;
-      ["overview", "snapshots", "sessions", "achievements", "files"].forEach((name) => {
+      ["overview", "snapshots", "community", "sessions", "achievements", "files"].forEach((name) => {
         document.getElementById(`dtab-panel-${name}`).classList.toggle("hidden", t !== name);
       });
+      if (t === "community" && selectedGame) loadCommunitySavesForGame(selectedGame, false);
     });
   });
 
@@ -1349,6 +1712,30 @@
       if (key) triggerArtworkFetch(true);
     } catch (err) { st.textContent = `Save error: ${err.message}`; st.classList.remove("hidden"); }
   });
+  document.getElementById("btn-save-nexus").addEventListener("click", async () => {
+    const key = document.getElementById("nexus-key-input").value.trim();
+    const st = document.getElementById("nexus-status");
+    try {
+      await ipc("save_settings", { nexusApiKey: key, clearCache: false });
+      st.textContent = key ? "Saved Nexus Mods API key locally in settings.json." : "Cleared Nexus Mods API key.";
+      st.classList.remove("hidden");
+    } catch (err) { st.textContent = `Save error: ${err.message}`; st.classList.remove("hidden"); }
+  });
+  document.getElementById("btn-toggle-nxm").addEventListener("click", async () => {
+    const btn = document.getElementById("btn-toggle-nxm");
+    const st = document.getElementById("nexus-status");
+    const nextEnable = btn.dataset.registered !== "1";
+    try {
+      const r = await ipc("toggle_nxm_handler", { enable: nextEnable });
+      btn.dataset.registered = r.registered ? "1" : "0";
+      btn.textContent = r.registered ? "Unregister nxm:// Handler" : "Register nxm:// Handler";
+      st.textContent = r.registered
+        ? "Registered nxm:// handler for your Windows account (no admin required)."
+        : "Unregistered nxm:// handler.";
+      st.classList.remove("hidden");
+    } catch (err) { st.textContent = err.message; st.classList.remove("hidden"); }
+  });
+
   document.getElementById("btn-refresh-art").addEventListener("click", async () => {
     const st = document.getElementById("sgdb-status");
     try {
@@ -1391,5 +1778,15 @@
     }
   });
 
-  scan(true);
+  scan(true).then(async () => {
+    try {
+      const init = await ipc("consume_initial_nxm");
+      if (init && init.url) {
+        openInstallModal(null, null);
+        document.getElementById("install-busy").classList.remove("hidden");
+        document.getElementById("install-busy-label").textContent = "Resolving Nexus Mods nxm:// download link…";
+        await ipc("resolve_nxm", { url: init.url });
+      }
+    } catch (_) {}
+  });
 })();

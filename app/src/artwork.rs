@@ -16,6 +16,8 @@ pub struct AppSettings {
     #[serde(default)]
     pub steamgriddb_api_key: Option<String>,
     #[serde(default)]
+    pub nexus_api_key: Option<String>,
+    #[serde(default)]
     pub ignored_game_ids: Vec<String>,
     #[serde(default)]
     pub game_install_dirs: Vec<String>,

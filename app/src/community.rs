@@ -1,0 +1,700 @@
+use std::collections::HashSet;
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use slotone_core::normalize_match_key;
+
+const INDEX_TTL_SECS: u64 = 6 * 3600;
+const MAX_DOWNLOAD_BYTES: u64 = 150 * 1024 * 1024;
+const USER_AGENT: &str = "SlotOne/0.1 (+https://github.com/SPIN0ZAi/SlotOne)";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommunitySaveItem {
+    pub id: String,
+    pub provider: String,
+    pub title: String,
+    pub author: String,
+    pub category: String,
+    pub size_bytes: Option<u64>,
+    pub likes: Option<u64>,
+    pub page_url: String,
+    /// Present for direct downloads (GitHub raw repos). Empty for GameBanana until resolved on click.
+    pub download_url: Option<String>,
+    pub gb_item_type: Option<String>,
+    pub gb_item_id: Option<u64>,
+    pub file_name: Option<String>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommunitySearchResult {
+    pub query: String,
+    pub items: Vec<CommunitySaveItem>,
+    pub providers_checked: Vec<String>,
+    pub notes: Vec<String>,
+}
+
+fn http_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(5))
+        .timeout_read(Duration::from_secs(12))
+        .user_agent(USER_AGENT)
+        .build()
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+pub fn urlencode_component(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() * 2);
+    for b in raw.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else if b == b' ' {
+            out.push_str("%20");
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+pub fn is_allowed_download_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let host_port = rest.split('/').next().unwrap_or("");
+    let host = host_port
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let exact = [
+        "github.com",
+        "raw.githubusercontent.com",
+        "objects.githubusercontent.com",
+        "codeload.github.com",
+        "release-assets.githubusercontent.com",
+        "gamebanana.com",
+    ];
+    if exact.contains(&host.as_str()) {
+        return true;
+    }
+    host.ends_with(".gamebanana.com")
+        || host.ends_with(".githubusercontent.com")
+        || host.ends_with(".nexus-cdn.com")
+        || host.ends_with(".nexusmods.com")
+}
+
+pub fn sanitize_download_filename(raw: &str) -> String {
+    let base = raw
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("community-save.zip");
+    let clean: String = base
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = clean.trim().trim_matches('.');
+    if trimmed.is_empty() {
+        "community-save.zip".into()
+    } else {
+        trimmed.chars().take(120).collect()
+    }
+}
+
+fn fetch_cached_text(cache_dir: &Path, cache_name: &str, url: &str) -> Result<String, String> {
+    let _ = fs::create_dir_all(cache_dir);
+    let cache_path = cache_dir.join(cache_name);
+    if let Ok(md) = fs::metadata(&cache_path)
+        && let Ok(mod_t) = md.modified()
+        && let Ok(age) = SystemTime::now().duration_since(mod_t)
+        && age.as_secs() < INDEX_TTL_SECS
+        && let Ok(text) = fs::read_to_string(&cache_path)
+        && !text.is_empty()
+    {
+        return Ok(text);
+    }
+
+    let resp = http_agent()
+        .get(url)
+        .call()
+        .map_err(|e| format!("Network error fetching {url}: {e}"))?;
+    let body = resp
+        .into_string()
+        .map_err(|e| format!("Read error from {url}: {e}"))?;
+    if !body.is_empty() {
+        let _ = fs::write(&cache_path, &body);
+    }
+    Ok(body)
+}
+
+fn word_tokens(s: &str) -> HashSet<String> {
+    const STOP: &[&str] = &[
+        "the",
+        "of",
+        "and",
+        "edition",
+        "definitive",
+        "remastered",
+        "enhanced",
+        "hd",
+        "goty",
+        "complete",
+        "director",
+        "cut",
+        "switch",
+        "ps2",
+        "ps3",
+        "pc",
+        "for",
+        "game",
+        "slot",
+    ];
+    s.to_ascii_lowercase()
+        .replace([':', '-', '_', '.', '(', ')', '[', ']', '/', '\''], " ")
+        .split_whitespace()
+        .filter(|w| w.len() >= 2 && !STOP.contains(w))
+        .map(String::from)
+        .collect()
+}
+
+fn titles_match(query: &str, candidate: &str) -> bool {
+    let qk = normalize_match_key(query);
+    let ck = normalize_match_key(candidate);
+    if qk.len() >= 4 && ck.contains(&qk) {
+        return true;
+    }
+    let qt = word_tokens(query);
+    let ct = word_tokens(candidate);
+    if qt.is_empty() || ct.is_empty() {
+        return false;
+    }
+    let shared = qt.intersection(&ct).count();
+    let needed = if qt.len() <= 2 {
+        qt.len()
+    } else {
+        (qt.len() * 2).div_ceil(3)
+    };
+    shared >= needed.max(1)
+}
+
+/// Parse `Viren070/NX_Saves` `index.md` lines of format `[Title [Tags] [TitleID].zip](https://...)`.
+pub fn parse_nx_saves_index(
+    md: &str,
+    game_title: &str,
+    title_id: Option<&str>,
+) -> Vec<CommunitySaveItem> {
+    let tid_upper = title_id
+        .map(|s| s.to_ascii_uppercase())
+        .filter(|s| s.len() == 16 && s.chars().all(|c| c.is_ascii_hexdigit()));
+    let mut out = Vec::new();
+    for line in md.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix('[') else {
+            continue;
+        };
+        let Some((label, url_part)) = rest.split_once("](") else {
+            continue;
+        };
+        let Some(url) = url_part.strip_suffix(')') else {
+            continue;
+        };
+        if !url.starts_with("https://github.com/Viren070/NX_Saves/") {
+            continue;
+        }
+        let label_upper = label.to_ascii_uppercase();
+        let id_match = tid_upper
+            .as_deref()
+            .is_some_and(|t| label_upper.contains(t));
+        let title_match = titles_match(game_title, label);
+        if !id_match && !title_match {
+            continue;
+        }
+        let file_name = label.trim().to_string();
+        out.push(CommunitySaveItem {
+            id: format!(
+                "nx-{}",
+                normalize_match_key(&file_name)
+                    .chars()
+                    .take(28)
+                    .collect::<String>()
+            ),
+            provider: "NX_Saves".into(),
+            title: file_name.trim_end_matches(".zip").to_string(),
+            author: "Viren070/NX_Saves".into(),
+            category: "Switch Save".into(),
+            size_bytes: None,
+            likes: None,
+            page_url: "https://github.com/Viren070/NX_Saves".into(),
+            download_url: Some(url.to_string()),
+            gb_item_type: None,
+            gb_item_id: None,
+            file_name: Some(sanitize_download_filename(&file_name)),
+            note: if id_match {
+                Some("Exact Switch TitleID match".into())
+            } else {
+                Some("Matched by title".into())
+            },
+        });
+        if out.len() >= 10 {
+            break;
+        }
+    }
+    out
+}
+
+/// Parse `bucanero/apollo-saves` platform README table rows (`| [Title](SERIAL/) | SERIAL |`).
+pub fn parse_apollo_readme_serials(md: &str, game_title: &str) -> Vec<(String, String)> {
+    let mut hits = Vec::new();
+    for line in md.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with("| [") {
+            continue;
+        }
+        let cols: Vec<&str> = trimmed.split('|').map(str::trim).collect();
+        if cols.len() < 3 {
+            continue;
+        }
+        let col_title = cols[1];
+        let serial = cols[2].to_ascii_uppercase();
+        let Some(end_bracket) = col_title.find("](") else {
+            continue;
+        };
+        let label = &col_title[1..end_bracket];
+        if titles_match(game_title, label) && !serial.is_empty() {
+            hits.push((serial, label.to_string()));
+            if hits.len() >= 3 {
+                break;
+            }
+        }
+    }
+    hits
+}
+
+fn apollo_platform_dir(source_kind: &str) -> Option<&'static str> {
+    match source_kind {
+        "ps1" => Some("PS1"),
+        "ps2" => Some("PS2"),
+        "ps3" => Some("PS3"),
+        "ps4" => Some("PS4"),
+        "psp" => Some("PSP"),
+        "psv" => Some("PSV"),
+        _ => None,
+    }
+}
+
+fn search_apollo(
+    cache_dir: &Path,
+    source_kind: &str,
+    game_title: &str,
+    external_id: Option<&str>,
+) -> Result<Vec<CommunitySaveItem>, String> {
+    let Some(plat) = apollo_platform_dir(source_kind) else {
+        return Ok(Vec::new());
+    };
+    let mut serials: Vec<(String, String)> = Vec::new();
+    if let Some(ext) = external_id {
+        let norm = ext.to_ascii_uppercase().replace(['-', '_'], "");
+        if norm.len() >= 8 && norm.chars().take(4).all(|c| c.is_ascii_alphabetic()) {
+            serials.push((norm, game_title.to_string()));
+        }
+    }
+    if serials.is_empty() {
+        let readme_url = format!(
+            "https://raw.githubusercontent.com/bucanero/apollo-saves/master/{plat}/README.md"
+        );
+        let md = fetch_cached_text(cache_dir, &format!("apollo_{plat}.md"), &readme_url)?;
+        serials = parse_apollo_readme_serials(&md, game_title);
+    }
+    let agent = http_agent();
+    let mut out = Vec::new();
+    for (serial, label) in serials.into_iter().take(2) {
+        let api_url =
+            format!("https://api.github.com/repos/bucanero/apollo-saves/contents/{plat}/{serial}");
+        let Ok(resp) = agent.get(&api_url).call() else {
+            continue;
+        };
+        let Ok(val) = resp.into_json::<Value>() else {
+            continue;
+        };
+        let Some(arr) = val.as_array() else {
+            continue;
+        };
+        for item in arr {
+            let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            if !name.to_ascii_lowercase().ends_with(".zip") {
+                continue;
+            }
+            let Some(dl) = item.get("download_url").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let size = item.get("size").and_then(|v| v.as_u64());
+            out.push(CommunitySaveItem {
+                id: format!("apollo-{plat}-{serial}-{name}"),
+                provider: format!("Apollo ({plat})"),
+                title: format!("{label} — {serial} ({name})"),
+                author: "bucanero/apollo-saves".into(),
+                category: format!("{plat} Save"),
+                size_bytes: size,
+                likes: None,
+                page_url: format!(
+                    "https://github.com/bucanero/apollo-saves/tree/master/{plat}/{serial}"
+                ),
+                download_url: Some(dl.to_string()),
+                gb_item_type: None,
+                gb_item_id: None,
+                file_name: Some(sanitize_download_filename(&format!("{serial}_{name}"))),
+                note: Some(format!("Verified Apollo DB {plat} title {serial}")),
+            });
+            if out.len() >= 8 {
+                return Ok(out);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn search_pcsx2_repo(
+    cache_dir: &Path,
+    game_title: &str,
+    external_id: Option<&str>,
+) -> Result<Vec<CommunitySaveItem>, String> {
+    let url = "https://api.github.com/repos/PokemonHacker1337/PCSX2-Save-Files/contents";
+    let body = fetch_cached_text(cache_dir, "pcsx2_saves_root.json", url)?;
+    let arr: Vec<Value> = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+    let norm_id = external_id.map(|s| s.to_ascii_uppercase().replace(['-', '_'], ""));
+    let mut out = Vec::new();
+    for entry in arr {
+        let name = entry.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let lower = name.to_ascii_lowercase();
+        if !(lower.ends_with(".psu") || lower.ends_with(".ps2") || lower.ends_with(".zip")) {
+            continue;
+        }
+        let name_norm = name.to_ascii_uppercase().replace(['-', '_'], "");
+        let id_hit = norm_id
+            .as_deref()
+            .is_some_and(|id| !id.is_empty() && name_norm.contains(id));
+        if !id_hit && !titles_match(game_title, name) {
+            continue;
+        }
+        let Some(dl) = entry.get("download_url").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        out.push(CommunitySaveItem {
+            id: format!(
+                "pcsx2-{}",
+                normalize_match_key(name)
+                    .chars()
+                    .take(24)
+                    .collect::<String>()
+            ),
+            provider: "PCSX2 Saves".into(),
+            title: name.to_string(),
+            author: "PCSX2-Save-Files".into(),
+            category: "PS2 Save".into(),
+            size_bytes: entry.get("size").and_then(|v| v.as_u64()),
+            likes: None,
+            page_url: "https://github.com/PokemonHacker1337/PCSX2-Save-Files".into(),
+            download_url: Some(dl.to_string()),
+            gb_item_type: None,
+            gb_item_id: None,
+            file_name: Some(sanitize_download_filename(name)),
+            note: Some("Community PCSX2 save file".into()),
+        });
+        if out.len() >= 6 {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+fn search_gamebanana(game_title: &str) -> Result<Vec<CommunitySaveItem>, String> {
+    let agent = http_agent();
+    let match_url = format!(
+        "https://gamebanana.com/apiv11/Util/Game/NameMatch?_sName={}",
+        urlencode_component(game_title)
+    );
+    let resp = agent
+        .get(&match_url)
+        .call()
+        .map_err(|e| format!("GameBanana lookup failed: {e}"))?;
+    let val: Value = resp.into_json().map_err(|e| e.to_string())?;
+    let Some(records) = val.get("_aRecords").and_then(|v| v.as_array()) else {
+        return Ok(Vec::new());
+    };
+    let Some(best_game) = records
+        .iter()
+        .find(|r| {
+            let nm = r.get("_sName").and_then(|v| v.as_str()).unwrap_or("");
+            titles_match(game_title, nm)
+        })
+        .or_else(|| records.first())
+    else {
+        return Ok(Vec::new());
+    };
+    let Some(gb_game_id) = best_game.get("_idRow").and_then(|v| v.as_u64()) else {
+        return Ok(Vec::new());
+    };
+
+    let feed_url = format!(
+        "https://gamebanana.com/apiv11/Game/{gb_game_id}/Subfeed?_sSort=default&_nPage=1&_sName=save"
+    );
+    let feed_resp = agent
+        .get(&feed_url)
+        .call()
+        .map_err(|e| format!("GameBanana feed failed: {e}"))?;
+    let feed_val: Value = feed_resp.into_json().map_err(|e| e.to_string())?;
+    let Some(mods) = feed_val.get("_aRecords").and_then(|v| v.as_array()) else {
+        return Ok(Vec::new());
+    };
+
+    let mut out = Vec::new();
+    for m in mods {
+        if m.get("_bHasFiles").and_then(|v| v.as_bool()) != Some(true) {
+            continue;
+        }
+        let Some(item_id) = m.get("_idRow").and_then(|v| v.as_u64()) else {
+            continue;
+        };
+        let model = m
+            .get("_sModelName")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Mod");
+        let name = m
+            .get("_sName")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Save File");
+        let lower = name.to_ascii_lowercase();
+        let cat = m
+            .get("_aRootCategory")
+            .and_then(|c| c.get("_sName"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("Mod");
+        let lower_cat = cat.to_ascii_lowercase();
+        if !(lower.contains("save")
+            || lower.contains("100%")
+            || lower.contains("unlock")
+            || lower_cat.contains("save"))
+        {
+            continue;
+        }
+        // Skip clearly unrelated save-editing/UI utilities unless explicitly 100%/complete save
+        if (lower.contains("portrait") || lower.contains("mover") || lower.contains("editor"))
+            && !lower.contains("100%")
+        {
+            continue;
+        }
+        let author = m
+            .get("_aSubmitter")
+            .and_then(|s| s.get("_sName"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("Community");
+        let page_url = m
+            .get("_sProfileUrl")
+            .and_then(|v| v.as_str())
+            .unwrap_or("https://gamebanana.com/")
+            .to_string();
+        let likes = m.get("_nLikeCount").and_then(|v| v.as_u64());
+        out.push(CommunitySaveItem {
+            id: format!("gb-{model}-{item_id}"),
+            provider: "GameBanana".into(),
+            title: name.to_string(),
+            author: author.to_string(),
+            category: cat.to_string(),
+            size_bytes: None,
+            likes,
+            page_url,
+            download_url: None,
+            gb_item_type: Some(model.to_string()),
+            gb_item_id: Some(item_id),
+            file_name: None,
+            note: Some("Resolved via GameBanana API v11".into()),
+        });
+        if out.len() >= 10 {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// Resolve a GameBanana submission's direct file download URL via `Core/Item/Data`.
+pub fn resolve_gamebanana_file(item_type: &str, item_id: u64) -> Result<(String, String), String> {
+    let url = format!(
+        "https://api.gamebanana.com/Core/Item/Data?itemtype[]={}&itemid[]={}&fields[]=Files().aFiles()",
+        urlencode_component(item_type),
+        item_id
+    );
+    let resp = http_agent()
+        .get(&url)
+        .call()
+        .map_err(|e| format!("GameBanana file lookup failed: {e}"))?;
+    let val: Value = resp.into_json().map_err(|e| e.to_string())?;
+    let files_obj = val
+        .as_array()
+        .and_then(|a| a.first())
+        .and_then(|b| b.as_array())
+        .and_then(|b| b.first())
+        .and_then(|c| c.as_object())
+        .ok_or_else(|| "No downloadable files found on this GameBanana submission.".to_string())?;
+    // Pick the first clean, non-archived file
+    let picked = files_obj
+        .values()
+        .find(|f| f.get("_bIsArchived").and_then(|v| v.as_bool()) != Some(true))
+        .or_else(|| files_obj.values().next())
+        .ok_or_else(|| "Submission has an empty file list.".to_string())?;
+    let dl = picked
+        .get("_sDownloadUrl")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "Missing _sDownloadUrl in GameBanana response.".to_string())?;
+    let fname = picked
+        .get("_sFile")
+        .and_then(|v| v.as_str())
+        .unwrap_or("gamebanana-save.zip");
+    if !is_allowed_download_url(dl) {
+        return Err(format!("Blocked non-allowlisted download URL: {dl}"));
+    }
+    Ok((dl.to_string(), sanitize_download_filename(fname)))
+}
+
+/// Search all clean, keyless community save repositories for a game.
+pub fn search_community_saves(
+    cache_dir: &Path,
+    source_kind: &str,
+    game_title: &str,
+    external_id: Option<&str>,
+) -> CommunitySearchResult {
+    let mut items = Vec::new();
+    let mut providers_checked = Vec::new();
+    let mut notes = Vec::new();
+
+    if source_kind == "switch" {
+        providers_checked.push("NX_Saves".into());
+        let url = "https://raw.githubusercontent.com/Viren070/NX_Saves/main/index.md";
+        match fetch_cached_text(cache_dir, "nx_saves_index.md", url) {
+            Ok(md) => items.extend(parse_nx_saves_index(&md, game_title, external_id)),
+            Err(e) => notes.push(format!("NX_Saves offline: {e}")),
+        }
+    }
+
+    if apollo_platform_dir(source_kind).is_some() {
+        let label = format!("Apollo ({})", source_kind.to_ascii_uppercase());
+        providers_checked.push(label);
+        match search_apollo(cache_dir, source_kind, game_title, external_id) {
+            Ok(found) => items.extend(found),
+            Err(e) => notes.push(format!("Apollo DB offline: {e}")),
+        }
+    }
+
+    if source_kind == "ps2" {
+        providers_checked.push("PCSX2 Saves".into());
+        match search_pcsx2_repo(cache_dir, game_title, external_id) {
+            Ok(found) => items.extend(found),
+            Err(e) => notes.push(format!("PCSX2 repo offline: {e}")),
+        }
+    }
+
+    providers_checked.push("GameBanana".into());
+    match search_gamebanana(game_title) {
+        Ok(found) => items.extend(found),
+        Err(e) => notes.push(format!("GameBanana offline: {e}")),
+    }
+
+    CommunitySearchResult {
+        query: game_title.to_string(),
+        items,
+        providers_checked,
+        notes,
+    }
+}
+
+/// Download a file from an allowlisted HTTPS URL with size caps and atomic temp-file writes.
+pub fn download_allowlisted_file(
+    url: &str,
+    dest_dir: &Path,
+    file_name: &str,
+    extra_headers: &[(&str, &str)],
+) -> Result<PathBuf, String> {
+    if !is_allowed_download_url(url) {
+        return Err(format!("Blocked non-allowlisted download domain: {url}"));
+    }
+    fs::create_dir_all(dest_dir).map_err(|e| e.to_string())?;
+    let safe_name = format!("{}-{}", now_unix(), sanitize_download_filename(file_name));
+    let dest = dest_dir.join(&safe_name);
+    let tmp = dest.with_extension("slotone.part");
+
+    let mut req = http_agent().get(url);
+    for (k, v) in extra_headers {
+        req = req.set(k, v);
+    }
+    let resp = req.call().map_err(|e| format!("Download failed: {e}"))?;
+    let mut reader = resp.into_reader();
+    let mut out = File::create(&tmp).map_err(|e| e.to_string())?;
+    let mut buf = [0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        total = total.saturating_add(n as u64);
+        if total > MAX_DOWNLOAD_BYTES {
+            let _ = fs::remove_file(&tmp);
+            return Err("Download aborted: exceeded 150 MiB safety limit.".into());
+        }
+        out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+    }
+    out.flush().map_err(|e| e.to_string())?;
+    drop(out);
+    fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
+    Ok(dest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_download_domains_and_filenames() {
+        assert!(is_allowed_download_url(
+            "https://raw.githubusercontent.com/bucanero/apollo-saves/master/PS2/SLUS20267/00000001.zip"
+        ));
+        assert!(is_allowed_download_url("https://gamebanana.com/dl/1572983"));
+        assert!(is_allowed_download_url(
+            "https://cf-files.nexus-cdn.com/foo/bar.7z"
+        ));
+        assert!(!is_allowed_download_url("http://gamebanana.com/dl/1"));
+        assert!(!is_allowed_download_url("https://evil.example/save.zip"));
+        assert_eq!(
+            sanitize_download_filename("../../etc/passwd.zip"),
+            "passwd.zip"
+        );
+    }
+
+    #[test]
+    fn parses_nx_saves_and_apollo_indexes() {
+        let nx = "[Celeste [100%] [01002B30028F6000].zip](https://github.com/Viren070/NX_Saves/raw/main/nintendo/switch/savegames/Celeste.zip)\n";
+        let hits = parse_nx_saves_index(nx, "Different Title", Some("01002B30028F6000"));
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].provider, "NX_Saves");
+        assert_eq!(hits[0].note.as_deref(), Some("Exact Switch TitleID match"));
+
+        let apollo = "| [007: Nightfire](SLUS20579/) | SLUS20579 |\n";
+        let ser = parse_apollo_readme_serials(apollo, "007 Nightfire");
+        assert_eq!(ser, vec![("SLUS20579".into(), "007: Nightfire".into())]);
+    }
+}

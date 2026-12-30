@@ -73,6 +73,16 @@ Reinstalling Windows or switching laptops? Click **`PC Rescue`** in the top bar 
 
 ---
 
+## Smart Drop-In Save Installer & Community Save Hub
+
+Want to try a 100% save, starter save, or boss checkpoint? Drag and drop any `.zip`, `.7z`, `.rar`, save folder, or raw save file directly onto SlotOne — or open the **`Community`** tab inside any game drawer:
+- **Zero-guesswork matching:** Peels random wrapper folders (`"100% Save by X/"`), ignores `README.txt` / OS clutter, matches existing save filenames & TitleIDs/serials, and **remaps foreign profile/account ID folders** (e.g. `users/7656119...` → your local folder).
+- **Security first:** Blocks executables/scripts (`.exe`, `.dll`, `.bat`, `.ps1`, `.vbs`, `.lnk`, etc.), enforces Zip-Slip & decompression-bomb limits, warns honestly on account/checksum-bound saves (FromSoftware `.sl2`, RE Engine, etc.), and takes an **auto pre-install Vault snapshot** with a 1-click **Undo & Restore Original** button.
+- **Clean, keyless Community Save sources:** Queries **GameBanana API v11**, **`Viren070/NX_Saves`** (Switch), **`bucanero/apollo-saves`** (PS1/PS2/PS3/PS4/PSP/PSV), and **`PCSX2-Save-Files`** directly upstream — no scraping, no re-hosting, and HTTPS domain allowlisting on downloads.
+- **Optional Nexus Mods `nxm://` handler:** Opt-in per-user Windows URI registration (`HKCU\Software\Classes\nxm`, zero admin required) + local personal API key support for catching *Mod Manager Download* links straight into the safety preview.
+
+---
+
 ## Features at a Glance
 
 ### Unified Save Discovery (100% Clean-Room)
@@ -193,6 +203,9 @@ slotone export-custom my_custom_games.json
 slotone export-pc "E:\SlotOne-PC-Rescue.zip"
 slotone import-pc "E:\SlotOne-PC-Rescue.zip" --dry-run
 slotone import-pc "E:\SlotOne-PC-Rescue.zip"
+slotone install-save "C:\Downloads\100_percent_save.7z" --dry-run
+slotone install-save "C:\Downloads\100_percent_save.zip"
+slotone nxm "nxm://cyberpunk2077/mods/1234/files/5678?key=...&expires=..."
 ```
 
 ---
@@ -211,7 +224,7 @@ cargo build --release
 - `#![forbid(unsafe_code)]` across the entire `slotone-core` crate
 - Atomic temp-file + rename writes for every blob, snapshot manifest, telemetry write, and restored save file
 - Zero external cloud daemons, zero analytics, zero API keys stored in git
-- Strictly allowlisted external browser links (`store.steampowered.com`, `steamcommunity.com`, `pcgamingwiki.com`)
+- Strictly allowlisted external browser links (`store.steampowered.com`, `steamcommunity.com`, `pcgamingwiki.com`, `gamebanana.com`, `www.nexusmods.com`, and verified open-source save repositories)
 - Direct safe executable spawning (no shell string interpolation)
 
 ---
@@ -230,4 +243,4 @@ SlotOne intentionally uses **Bring Your Own Cloud (BYOC)** via conflict-safe fol
 
 ## License
 
-MIT License — see [LICENSE](LICENSE).
+MIT License — see [LICENSE](LICENSE). Optional `.rar` extraction uses pure-Rust `unrar-rs` (extraction-only per RARLAB format terms; SlotOne never creates `.rar` archives).

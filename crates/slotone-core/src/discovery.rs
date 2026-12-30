@@ -11,7 +11,7 @@ use crate::manifest::{CustomGamesFile, GameDefinition, resolve_existing_paths};
 use crate::path_safety::slugify_id;
 
 /// File extensions treated as strong indicators that a directory holds real game saves.
-const SAVE_EXTENSIONS: &[&str] = &[
+pub const SAVE_EXTENSIONS: &[&str] = &[
     "sav", "save", "sl2", "sl3", "sol", "sfs", "dat", "bin", "bak", "ps2", "p2s", "mcd", "mcr",
     "gci", "raw", "vmp", "srm", "state", "ess", "fos", "skse", "json", "xml", "cfg", "ini",
     "profile", "slot", "savegame", "savx", "lsv", "db", "sqlite",
