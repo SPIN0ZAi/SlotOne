@@ -970,3 +970,89 @@ fn clean_tombstones_prevent_sync_resurrection() {
     .unwrap();
     assert!(sync_vaults(&vault_a, &vault_b).is_err());
 }
+
+/// Phase 1, Bug 4: Empty (0-byte) or malformed snapshot JSON files in `snapshots/<game_id>/`
+/// must NEVER lock up `list_snapshots`, `clean`, `create_snapshot`, or `verify`:
+/// they must be quarantined into `quarantine/<game_id>/` and surfaced cleanly.
+/// Meanwhile, valid JSON containing tampered traversal IDs must still be rejected as `Err`.
+#[test]
+fn corrupt_and_empty_snapshots_are_quarantined() {
+    let tmp = tempdir().unwrap();
+    let vault = Vault::open(tmp.path().join("vault")).unwrap();
+    let save_dir = tmp.path().join("save_dir");
+    fs::create_dir_all(&save_dir).unwrap();
+
+    fs::write(save_dir.join("slot.sav"), b"healthy-1").unwrap();
+    let (s1, _) = create_snapshot(&vault, "rpg", "RPG", "custom", &save_dir, None, true).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+
+    fs::write(save_dir.join("slot.sav"), b"healthy-2").unwrap();
+    let (s2, _) = create_snapshot(&vault, "rpg", "RPG", "custom", &save_dir, None, true).unwrap();
+
+    // Inject an empty 0-byte JSON manifest AND a truncated/malformed JSON manifest
+    let snap_dir = vault.game_snapshots_dir("rpg");
+    fs::write(snap_dir.join("1700000000-empty000.json"), b"").unwrap();
+    fs::write(
+        snap_dir.join("1700000001-corrupt1.json"),
+        b"{\"id\":\"truncated",
+    )
+    .unwrap();
+
+    // History, clean, verify, and new snapshots must all succeed cleanly
+    let loaded = vault.list_snapshots("rpg").unwrap();
+    assert_eq!(loaded.len(), 2);
+    assert!(loaded.iter().any(|s| s.id == s1.id));
+    assert!(loaded.iter().any(|s| s.id == s2.id));
+
+    // Quarantined manifests moved out of snapshots/ into quarantine/rpg/
+    let q_dir = vault.root().join("quarantine/rpg");
+    assert!(q_dir.join("1700000000-empty000.json").exists());
+    assert!(q_dir.join("1700000001-corrupt1.json").exists());
+    assert!(!snap_dir.join("1700000000-empty000.json").exists());
+    assert!(!snap_dir.join("1700000001-corrupt1.json").exists());
+
+    // Clean and verify must continue working and surface quarantined warnings
+    let clean_rep = vault.clean(1).unwrap();
+    assert_eq!(clean_rep.snapshots_pruned, 1);
+
+    let vrep = vault.verify().unwrap();
+    assert!(vrep.ok);
+    assert_eq!(vrep.snapshots_checked, 1);
+    assert_eq!(vrep.quarantined_manifests.len(), 2);
+    assert!(
+        vrep.quarantined_manifests
+            .iter()
+            .any(|p| p.contains("rpg/1700000000-empty000.json"))
+    );
+    assert!(
+        vrep.quarantined_manifests
+            .iter()
+            .any(|p| p.contains("rpg/1700000001-corrupt1.json"))
+    );
+
+    // Valid JSON with path-traversal identity MUST still error (Bug 2 security invariant)
+    fs::write(
+        snap_dir.join("evil.json"),
+        serde_json::json!({
+            "id": "evil",
+            "game_id": "../escape",
+            "game_name": "Evil",
+            "source_kind": "custom",
+            "source_root": "C:\\Saves\\Evil",
+            "created_unix": 1_700_000_002u64,
+            "created_utc": "2023-11-14T22:13:22Z",
+            "device": "EVIL",
+            "note": null,
+            "pinned": false,
+            "parent_snapshot_id": null,
+            "file_count": 0,
+            "total_bytes": 0,
+            "stored_blob_bytes": 0,
+            "files": [],
+            "tree_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert!(vault.list_snapshots("rpg").is_err());
+}

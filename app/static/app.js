@@ -1761,7 +1761,9 @@
     const out = document.getElementById("verify-result");
     try {
       const res = await ipc("verify"); const r = res.report;
-      out.textContent = r.ok ? `Healthy — verified ${r.snapshots_checked} snapshot(s) and ${r.blobs_checked} unique Zstd blob(s).` : `Corrupt — ${r.missing_blobs.length} missing, ${r.corrupt_blobs.length} bad hash(es).`;
+      const q = Array.isArray(r.quarantined_manifests) ? r.quarantined_manifests : [];
+      const qWarn = q.length ? ` Warning: ${q.length} corrupt snapshot manifest(s) quarantined (${q.join(", ")}).` : "";
+      out.textContent = (r.ok ? `Healthy — verified ${r.snapshots_checked} snapshot(s) and ${r.blobs_checked} unique Zstd blob(s).` : `Corrupt — ${r.missing_blobs.length} missing, ${r.corrupt_blobs.length} bad hash(es).`) + qWarn;
       out.classList.remove("hidden");
     } catch (err) { out.textContent = `Verify error: ${err.message}`; out.classList.remove("hidden"); }
   });
