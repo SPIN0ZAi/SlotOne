@@ -47,6 +47,7 @@ pub fn create_snapshot(
         ));
     }
 
+    let _vault_lock = vault.lock_exclusive()?;
     let collected = walk_save_tree(source_root, false)?;
     let mut files = Vec::with_capacity(collected.len());
     let mut total_bytes = 0u64;

@@ -1,17 +1,20 @@
 #![forbid(unsafe_code)]
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::error::{Result, SlotOneError, io_err};
 use crate::path_safety::{
-    current_device_name, format_unix_utc, normalize_rel_path, now_unix_secs, validate_sha256_hex,
-    validate_vault_id,
+    atomic_write_bytes, current_device_name, format_unix_utc, normalize_rel_path, now_unix_secs,
+    sync_dir_best_effort, unique_temp_path, validate_sha256_hex, validate_vault_id,
 };
 
 pub const VAULT_VERSION: u32 = 1;
@@ -146,12 +149,150 @@ impl DeletionTombstone {
 /// ```
 ///
 /// Addresses Ludusavi #317 (solid/compressed dedup storage), #253 & #269 (safe retention/GC).
+struct ProcVaultSlot {
+    locked: Mutex<bool>,
+    cv: Condvar,
+}
+
+static VAULT_PROC_SLOTS: OnceLock<Mutex<HashMap<PathBuf, Arc<ProcVaultSlot>>>> = OnceLock::new();
+
+thread_local! {
+    static HELD_VAULT_LOCKS: RefCell<HashMap<PathBuf, usize>> = RefCell::new(HashMap::new());
+}
+
+/// Reentrant in-process + cross-process advisory OS lock bound to `<vault>/.slotone.lock`.
+pub struct VaultLockGuard {
+    key: PathBuf,
+    _file: Option<File>,
+    proc_slot: Option<Arc<ProcVaultSlot>>,
+}
+
+impl Drop for VaultLockGuard {
+    fn drop(&mut self) {
+        let unlocked_top_level = HELD_VAULT_LOCKS.with(|map| {
+            let mut m = map.borrow_mut();
+            if let Some(depth) = m.get_mut(&self.key) {
+                if *depth > 1 {
+                    *depth -= 1;
+                    return false;
+                }
+                m.remove(&self.key);
+                true
+            } else {
+                false
+            }
+        });
+        // Drop file lock handle BEFORE releasing the in-process slot so peer threads
+        // never observe a released Condvar while the OS file handle is still locked.
+        self._file.take();
+        if unlocked_top_level && let Some(slot) = self.proc_slot.take() {
+            let mut busy = slot.locked.lock().unwrap_or_else(|e| e.into_inner());
+            *busy = false;
+            slot.cv.notify_one();
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Vault {
     root: PathBuf,
 }
 
 impl Vault {
+    fn canonical_lock_key(&self) -> PathBuf {
+        fs::canonicalize(&self.root).unwrap_or_else(|_| self.root.clone())
+    }
+
+    /// Acquire a reentrant per-vault mutex + cross-process OS advisory lock (`File::lock`).
+    pub fn lock_exclusive(&self) -> Result<VaultLockGuard> {
+        let key = self.canonical_lock_key();
+        let nested = HELD_VAULT_LOCKS.with(|map| {
+            let mut m = map.borrow_mut();
+            if let Some(depth) = m.get_mut(&key) {
+                *depth += 1;
+                true
+            } else {
+                false
+            }
+        });
+        if nested {
+            return Ok(VaultLockGuard {
+                key,
+                _file: None,
+                proc_slot: None,
+            });
+        }
+
+        let slot = {
+            let table = VAULT_PROC_SLOTS.get_or_init(|| Mutex::new(HashMap::new()));
+            let mut guard = table.lock().unwrap_or_else(|e| e.into_inner());
+            Arc::clone(guard.entry(key.clone()).or_insert_with(|| {
+                Arc::new(ProcVaultSlot {
+                    locked: Mutex::new(false),
+                    cv: Condvar::new(),
+                })
+            }))
+        };
+
+        {
+            let mut busy = slot.locked.lock().unwrap_or_else(|e| e.into_inner());
+            while *busy {
+                busy = slot.cv.wait(busy).unwrap_or_else(|e| e.into_inner());
+            }
+            *busy = true;
+        }
+
+        let acquire_file = || -> Result<File> {
+            fs::create_dir_all(&self.root).map_err(|e| io_err(&self.root, e))?;
+            let lock_path = self.root.join(".slotone.lock");
+            let file = OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(&lock_path)
+                .map_err(|e| io_err(&lock_path, e))?;
+            file.lock().map_err(|e| io_err(&lock_path, e))?;
+            Ok(file)
+        };
+
+        match acquire_file() {
+            Ok(file) => {
+                HELD_VAULT_LOCKS.with(|map| {
+                    map.borrow_mut().insert(key.clone(), 1);
+                });
+                Ok(VaultLockGuard {
+                    key,
+                    _file: Some(file),
+                    proc_slot: Some(slot),
+                })
+            }
+            Err(e) => {
+                let mut busy = slot.locked.lock().unwrap_or_else(|e| e.into_inner());
+                *busy = false;
+                slot.cv.notify_one();
+                Err(e)
+            }
+        }
+    }
+
+    /// Lock two vaults in canonical path order to guarantee deadlock-free bidirectional sync.
+    pub fn lock_two(a: &Vault, b: &Vault) -> Result<(VaultLockGuard, Option<VaultLockGuard>)> {
+        let ka = a.canonical_lock_key();
+        let kb = b.canonical_lock_key();
+        if ka == kb {
+            Ok((a.lock_exclusive()?, None))
+        } else if ka < kb {
+            let ga = a.lock_exclusive()?;
+            let gb = b.lock_exclusive()?;
+            Ok((ga, Some(gb)))
+        } else {
+            let gb = b.lock_exclusive()?;
+            let ga = a.lock_exclusive()?;
+            Ok((gb, Some(ga)))
+        }
+    }
+
     pub fn open(root: impl Into<PathBuf>) -> Result<Self> {
         let root = root.into();
         let blobs = root.join("blobs");
@@ -279,40 +420,109 @@ impl Vault {
         Ok(self.blobs_dir().join(prefix).join(format!("{valid}.zst")))
     }
 
-    /// Store raw bytes as a deduplicated Zstd blob if not already present.
+    /// Store raw bytes as a deduplicated Zstd blob in a **single read pass**
+    /// (simultaneous SHA-256 + Zstd compression + size/mtime recheck) to eliminate
+    /// TOCTOU hash mismatches against active writes, with `sync_all` + unique temp files.
     /// Returns `(sha256_hex, raw_size, compressed_blob_size)`.
     pub fn put_file(&self, src: &Path) -> Result<(String, u64, u64)> {
-        let (sha, raw_size) = sha256_file(src)?;
-        let blob_path = self.try_blob_path(&sha)?;
-        if blob_path.exists() {
-            let existing_len = fs::metadata(&blob_path)
+        let _lock = self.lock_exclusive()?;
+        let blobs_root = self.blobs_dir();
+        fs::create_dir_all(&blobs_root).map_err(|e| io_err(&blobs_root, e))?;
+
+        const MAX_ATTEMPTS: usize = 3;
+        for attempt in 0..MAX_ATTEMPTS {
+            let staging = unique_temp_path(&blobs_root.join("put"), "zst.tmp");
+            let mut input = File::open(src).map_err(|e| io_err(src, e))?;
+            let meta_before = input.metadata().map_err(|e| io_err(src, e))?;
+            let len_before = meta_before.len();
+            let mtime_before = meta_before.modified().ok();
+
+            let stream_res = (|| -> Result<(String, u64)> {
+                let out_file = File::create(&staging).map_err(|e| io_err(&staging, e))?;
+                let mut encoder =
+                    zstd::Encoder::new(out_file, ZSTD_LEVEL).map_err(|e| io_err(&staging, e))?;
+                let mut hasher = Sha256::new();
+                let mut buf = [0u8; 65_536];
+                let mut raw_size = 0u64;
+                loop {
+                    let n = input.read(&mut buf).map_err(|e| io_err(src, e))?;
+                    if n == 0 {
+                        break;
+                    }
+                    hasher.update(&buf[..n]);
+                    encoder
+                        .write_all(&buf[..n])
+                        .map_err(|e| io_err(&staging, e))?;
+                    raw_size += n as u64;
+                }
+                let mut inner = encoder.finish().map_err(|e| io_err(&staging, e))?;
+                inner.flush().map_err(|e| io_err(&staging, e))?;
+                inner.sync_all().map_err(|e| io_err(&staging, e))?;
+                Ok((to_hex(&hasher.finalize()), raw_size))
+            })();
+            drop(input);
+
+            let (sha, raw_size) = match stream_res {
+                Ok(v) => v,
+                Err(e) => {
+                    let _ = fs::remove_file(&staging);
+                    return Err(e);
+                }
+            };
+
+            let changed = match fs::metadata(src) {
+                Ok(meta_after) => {
+                    raw_size != len_before
+                        || meta_after.len() != raw_size
+                        || meta_after.modified().ok() != mtime_before
+                }
+                Err(_) => true,
+            };
+            if changed {
+                let _ = fs::remove_file(&staging);
+                if attempt + 1 < MAX_ATTEMPTS {
+                    std::thread::sleep(Duration::from_millis(25));
+                    continue;
+                }
+                return Err(io_err(
+                    src,
+                    std::io::Error::other(
+                        "source file changed concurrently while snapshotting; retry after closing the game",
+                    ),
+                ));
+            }
+
+            let blob_path = self.try_blob_path(&sha)?;
+            if blob_path.exists() {
+                let _ = fs::remove_file(&staging);
+                let existing_len = fs::metadata(&blob_path)
+                    .map_err(|e| io_err(&blob_path, e))?
+                    .len();
+                return Ok((sha, raw_size, existing_len));
+            }
+
+            if let Some(parent) = blob_path.parent() {
+                fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
+            }
+            if let Err(e) = fs::rename(&staging, &blob_path) {
+                let _ = fs::remove_file(&staging);
+                return Err(io_err(&blob_path, e));
+            }
+            sync_dir_best_effort(&blob_path);
+            let compressed_len = fs::metadata(&blob_path)
                 .map_err(|e| io_err(&blob_path, e))?
                 .len();
-            return Ok((sha, raw_size, existing_len));
+            return Ok((sha, raw_size, compressed_len));
         }
 
-        if let Some(parent) = blob_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
-        }
-
-        let tmp = blob_path.with_extension("zst.tmp");
-        {
-            let mut input = File::open(src).map_err(|e| io_err(src, e))?;
-            let out_file = File::create(&tmp).map_err(|e| io_err(&tmp, e))?;
-            let mut encoder =
-                zstd::Encoder::new(out_file, ZSTD_LEVEL).map_err(|e| io_err(&tmp, e))?;
-            std::io::copy(&mut input, &mut encoder).map_err(|e| io_err(&tmp, e))?;
-            let mut inner = encoder.finish().map_err(|e| io_err(&tmp, e))?;
-            inner.flush().map_err(|e| io_err(&tmp, e))?;
-        }
-        fs::rename(&tmp, &blob_path).map_err(|e| io_err(&blob_path, e))?;
-        let compressed_len = fs::metadata(&blob_path)
-            .map_err(|e| io_err(&blob_path, e))?
-            .len();
-        Ok((sha, raw_size, compressed_len))
+        Err(io_err(
+            src,
+            std::io::Error::other("source file changed concurrently while snapshotting"),
+        ))
     }
 
-    /// Decompress a blob directly to `dest` via atomic temp-file + rename, verifying SHA-256.
+    /// Decompress a blob directly to `dest` via unique atomic temp-file + `sync_all` + rename,
+    /// verifying SHA-256 against `sha256_hex`.
     pub fn read_blob_to_file(&self, sha256_hex: &str, dest: &Path) -> Result<()> {
         let blob_path = self.try_blob_path(sha256_hex)?;
         if !blob_path.exists() {
@@ -323,41 +533,45 @@ impl Vault {
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
         }
-        let tmp = dest.with_file_name(format!(
-            ".{}.slotone.tmp",
-            dest.file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "save".to_string())
-        ));
-        let blob_file = File::open(&blob_path).map_err(|e| io_err(&blob_path, e))?;
-        let mut decoder = zstd::Decoder::new(blob_file).map_err(|e| io_err(&blob_path, e))?;
-        let mut out = File::create(&tmp).map_err(|e| io_err(&tmp, e))?;
-        let mut hasher = Sha256::new();
-        let mut buf = [0u8; 65_536];
-        loop {
-            let n = decoder.read(&mut buf).map_err(|e| io_err(&blob_path, e))?;
-            if n == 0 {
-                break;
+        let tmp = unique_temp_path(dest, "slotone.tmp");
+        let write_res = (|| -> Result<()> {
+            let blob_file = File::open(&blob_path).map_err(|e| io_err(&blob_path, e))?;
+            let mut decoder = zstd::Decoder::new(blob_file).map_err(|e| io_err(&blob_path, e))?;
+            let mut out = File::create(&tmp).map_err(|e| io_err(&tmp, e))?;
+            let mut hasher = Sha256::new();
+            let mut buf = [0u8; 65_536];
+            loop {
+                let n = decoder.read(&mut buf).map_err(|e| io_err(&blob_path, e))?;
+                if n == 0 {
+                    break;
+                }
+                out.write_all(&buf[..n]).map_err(|e| io_err(&tmp, e))?;
+                hasher.update(&buf[..n]);
             }
-            out.write_all(&buf[..n]).map_err(|e| io_err(&tmp, e))?;
-            hasher.update(&buf[..n]);
-        }
-        out.flush().map_err(|e| io_err(&tmp, e))?;
-        drop(out);
+            out.flush().map_err(|e| io_err(&tmp, e))?;
+            out.sync_all().map_err(|e| io_err(&tmp, e))?;
+            drop(out);
 
-        let actual = to_hex(&hasher.finalize());
-        if actual != sha256_hex {
+            let actual = to_hex(&hasher.finalize());
+            if actual != sha256_hex {
+                return Err(SlotOneError::CorruptVault(format!(
+                    "blob hash mismatch: expected {sha256_hex}, got {actual}"
+                )));
+            }
+            fs::rename(&tmp, dest).map_err(|e| io_err(dest, e))?;
+            sync_dir_best_effort(dest);
+            Ok(())
+        })();
+        if let Err(e) = write_res {
             let _ = fs::remove_file(&tmp);
-            return Err(SlotOneError::CorruptVault(format!(
-                "blob hash mismatch: expected {sha256_hex}, got {actual}"
-            )));
+            return Err(e);
         }
-        fs::rename(&tmp, dest).map_err(|e| io_err(dest, e))?;
         Ok(())
     }
 
     pub fn write_snapshot(&self, meta: &SnapshotMeta) -> Result<PathBuf> {
         meta.validate()?;
+        let _lock = self.lock_exclusive()?;
         let dir = self.try_game_snapshots_dir(&meta.game_id)?;
         fs::create_dir_all(&dir).map_err(|e| io_err(&dir, e))?;
         let path = dir.join(format!("{}.json", meta.id));
@@ -423,6 +637,7 @@ impl Vault {
     /// so one broken manifest never locks history or cleanup.
     pub fn list_snapshots(&self, game_id: &str) -> Result<Vec<SnapshotMeta>> {
         let valid_gid = validate_vault_id(game_id)?;
+        let _lock = self.lock_exclusive()?;
         let dir = self.try_game_snapshots_dir(valid_gid)?;
         if !dir.exists() {
             return Ok(Vec::new());
@@ -475,6 +690,7 @@ impl Vault {
         snapshot_id: &str,
         pinned: bool,
     ) -> Result<SnapshotMeta> {
+        let _lock = self.lock_exclusive()?;
         let mut meta = self.load_snapshot(game_id, snapshot_id)?;
         meta.pinned = pinned;
         self.write_snapshot(&meta)?;
@@ -487,6 +703,7 @@ impl Vault {
         snapshot_id: &str,
         note: Option<String>,
     ) -> Result<SnapshotMeta> {
+        let _lock = self.lock_exclusive()?;
         let mut meta = self.load_snapshot(game_id, snapshot_id)?;
         meta.note = note.filter(|s| !s.trim().is_empty());
         self.write_snapshot(&meta)?;
@@ -495,6 +712,7 @@ impl Vault {
 
     /// Delete one validated snapshot manifest JSON file if it exists, returning whether it was removed.
     pub fn remove_snapshot_file(&self, game_id: &str, snapshot_id: &str) -> Result<bool> {
+        let _lock = self.lock_exclusive()?;
         let dir = self.try_game_snapshots_dir(game_id)?;
         let valid_sid = validate_vault_id(snapshot_id)?;
         let path = dir.join(format!("{valid_sid}.json"));
@@ -569,6 +787,7 @@ impl Vault {
         game_id: &str,
         incoming: &BTreeMap<String, DeletionTombstone>,
     ) -> Result<bool> {
+        let _lock = self.lock_exclusive()?;
         let valid_gid = validate_vault_id(game_id)?;
         let mut merged = self.load_game_tombstones(valid_gid)?;
         let mut changed = false;
@@ -665,6 +884,7 @@ impl Vault {
     ///
     /// Directly addresses Ludusavi #253 (safe cleanup ordering) & #269 (cleanup utility).
     pub fn clean(&self, keep_last: usize) -> Result<CleanReport> {
+        let _lock = self.lock_exclusive()?;
         let effective_keep = keep_last.max(1);
         let mut snapshots_pruned = 0usize;
         let mut live_blobs: BTreeSet<String> = BTreeSet::new();
@@ -878,15 +1098,6 @@ pub fn to_hex(bytes: &[u8]) -> String {
 }
 
 pub fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
-    }
-    let tmp = path.with_extension("json.tmp");
     let data = serde_json::to_vec_pretty(value)?;
-    let mut f = File::create(&tmp).map_err(|e| io_err(&tmp, e))?;
-    f.write_all(&data).map_err(|e| io_err(&tmp, e))?;
-    f.flush().map_err(|e| io_err(&tmp, e))?;
-    drop(f);
-    fs::rename(&tmp, path).map_err(|e| io_err(path, e))?;
-    Ok(())
+    atomic_write_bytes(path, "json.tmp", &data)
 }

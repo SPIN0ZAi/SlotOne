@@ -41,13 +41,9 @@ impl TelemetryStore {
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
         let body = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, body).map_err(|e| e.to_string())?;
-        fs::rename(&tmp, path).map_err(|e| e.to_string())
+        slotone_core::path_safety::atomic_write_bytes(path, "json.tmp", body.as_bytes())
+            .map_err(|e| e.to_string())
     }
 
     pub fn toggle_favorite(&mut self, game_id: &str) -> bool {
@@ -115,14 +111,8 @@ impl StoreMetaCache {
     }
 
     pub fn save(&self, path: &Path) {
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
         if let Ok(raw) = serde_json::to_string_pretty(self) {
-            let tmp = path.with_extension("json.tmp");
-            if fs::write(&tmp, raw).is_ok() {
-                let _ = fs::rename(&tmp, path);
-            }
+            let _ = slotone_core::path_safety::atomic_write_bytes(path, "json.tmp", raw.as_bytes());
         }
     }
 }

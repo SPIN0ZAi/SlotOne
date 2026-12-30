@@ -1168,3 +1168,95 @@ fn symlinks_and_junctions_followed_without_cycles() {
     let r_rep = export_rescue_pack(&[ds], &rescue_zip, None, None, |_, _, _| {}).unwrap();
     assert_eq!(r_rep.files_packed, 2);
 }
+
+/// Phase 1 Risks: `put_file` must be single-pass (TOCTOU-safe against concurrent writes),
+/// use unique temp files + Vault lock to prevent multi-thread temp collisions, and fsync cleanly.
+#[test]
+fn put_file_concurrent_threads_and_toctou_safety() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::thread;
+
+    let tmp = tempdir().unwrap();
+    let vault = Arc::new(Vault::open(tmp.path().join("vault")).unwrap());
+
+    // 1. Concurrent writers hashing/compressing the SAME uncached payload simultaneously
+    let shared_src = tmp.path().join("shared_payload.bin");
+    let big: Vec<u8> = (0..512 * 1024).map(|i| (i % 251) as u8).collect();
+    fs::write(&shared_src, &big).unwrap();
+
+    let mut handles = Vec::new();
+    for t in 0..6 {
+        let v = Arc::clone(&vault);
+        let p = shared_src.clone();
+        handles.push(thread::spawn(move || {
+            v.put_file(&p)
+                .unwrap_or_else(|e| panic!("thread {t} put_file failed: {e}"))
+        }));
+    }
+    let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    let first_sha = &results[0].0;
+    for r in &results {
+        assert_eq!(&r.0, first_sha);
+    }
+
+    // 2. Concurrent active-game mutation during `put_file` must NEVER store a mismatched hash blob
+    let live_file = tmp.path().join("live_save.bin");
+    fs::write(&live_file, vec![0x11u8; 1024 * 1024]).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let writer_path = live_file.clone();
+    let stop_flag = Arc::clone(&stop);
+    let writer = thread::spawn(move || {
+        let mut byte = 0x22u8;
+        while !stop_flag.load(Ordering::Relaxed) {
+            byte = byte.wrapping_add(1);
+            let _ = fs::write(&writer_path, vec![byte; 1024 * 1024]);
+        }
+    });
+
+    for idx in 0..12 {
+        // Any completed snapshot/put_file must refer strictly to a valid hash-verified blob
+        if let Ok((sha, _, _)) = vault.put_file(&live_file) {
+            let verify_out = tmp.path().join(format!("verified_{idx}.bin"));
+            vault.read_blob_to_file(&sha, &verify_out).unwrap();
+        }
+    }
+    stop.store(true, Ordering::Relaxed);
+    writer.join().unwrap();
+
+    // Every blob stored in vault must verify cleanly (no TOCTOU corrupt hash mismatches)
+    let mut dummy_snap_files = Vec::new();
+    for (sha, _) in vault.blob_index() {
+        let p = vault.try_blob_path(&sha).unwrap();
+        assert!(p.exists());
+        let check_out = tmp.path().join(format!("check_{sha}.bin"));
+        vault.read_blob_to_file(&sha, &check_out).unwrap();
+        dummy_snap_files.push((sha, fs::metadata(&check_out).unwrap().len()));
+    }
+    assert!(!dummy_snap_files.is_empty());
+
+    // 3. Opposite-direction concurrent `sync_vaults(a, b)` & `sync_vaults(b, a)` must never deadlock
+    let vault_a = Arc::new(Vault::open(tmp.path().join("sync_a")).unwrap());
+    let vault_b = Arc::new(Vault::open(tmp.path().join("sync_b")).unwrap());
+    let dir_a = tmp.path().join("save_a");
+    let dir_b = tmp.path().join("save_b");
+    fs::create_dir_all(&dir_a).unwrap();
+    fs::create_dir_all(&dir_b).unwrap();
+    fs::write(dir_a.join("a.sav"), b"from-a").unwrap();
+    fs::write(dir_b.join("b.sav"), b"from-b").unwrap();
+    create_snapshot(&vault_a, "game-a", "Game A", "custom", &dir_a, None, true).unwrap();
+    create_snapshot(&vault_b, "game-b", "Game B", "custom", &dir_b, None, true).unwrap();
+
+    let a1 = Arc::clone(&vault_a);
+    let b1 = Arc::clone(&vault_b);
+    let a2 = Arc::clone(&vault_a);
+    let b2 = Arc::clone(&vault_b);
+    let t1 = thread::spawn(move || sync_vaults(&a1, &b1).unwrap());
+    let t2 = thread::spawn(move || sync_vaults(&b2, &a2).unwrap());
+    t1.join().unwrap();
+    t2.join().unwrap();
+    assert!(vault_a.verify().unwrap().ok);
+    assert!(vault_b.verify().unwrap().ok);
+}

@@ -1,13 +1,14 @@
 #![forbid(unsafe_code)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::fs::{self, File};
+use std::io::Write;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, io_err};
-use crate::path_safety::validate_vault_id;
+use crate::path_safety::{sync_dir_best_effort, unique_temp_path, validate_vault_id};
 use crate::store::{DeletionTombstone, SnapshotMeta, Vault};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,6 +46,7 @@ pub struct SyncReport {
 /// Security: validates every `game_id`, `snapshot_id`, tombstone, relative path, and SHA-256
 /// hash loaded from both vaults BEFORE copying any blobs or writing/deleting any metadata.
 pub fn sync_vaults(local: &Vault, remote: &Vault) -> Result<SyncReport> {
+    let _locks = Vault::lock_two(local, remote)?;
     let mut pushed_blobs = 0usize;
     let mut pulled_blobs = 0usize;
     let mut pushed_snapshots = 0usize;
@@ -287,8 +289,21 @@ fn copy_atomic(src: &Path, dest: &Path) -> Result<()> {
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
     }
-    let tmp = dest.with_extension("zst.tmp");
-    fs::copy(src, &tmp).map_err(|e| io_err(&tmp, e))?;
-    fs::rename(&tmp, dest).map_err(|e| io_err(dest, e))?;
+    let tmp = unique_temp_path(dest, "zst.tmp");
+    let res = (|| -> std::io::Result<()> {
+        let mut src_f = File::open(src)?;
+        let mut dst_f = File::create(&tmp)?;
+        std::io::copy(&mut src_f, &mut dst_f)?;
+        dst_f.flush()?;
+        dst_f.sync_all()?;
+        drop(dst_f);
+        fs::rename(&tmp, dest)?;
+        sync_dir_best_effort(dest);
+        Ok(())
+    })();
+    if let Err(e) = res {
+        let _ = fs::remove_file(&tmp);
+        return Err(io_err(dest, e));
+    }
     Ok(())
 }

@@ -265,10 +265,11 @@ impl ArtworkCache {
         if let Ok(guard) = self.index.lock()
             && let Ok(raw) = serde_json::to_string_pretty(&*guard)
         {
-            let tmp = self.index_path.with_extension("json.tmp");
-            if fs::write(&tmp, raw).is_ok() {
-                let _ = fs::rename(&tmp, &self.index_path);
-            }
+            let _ = slotone_core::path_safety::atomic_write_bytes(
+                &self.index_path,
+                "json.tmp",
+                raw.as_bytes(),
+            );
         }
     }
 
@@ -515,9 +516,7 @@ impl ArtworkCache {
         }
         let filename = format!("{safe_id}.{kind}.{ext}");
         let dest = self.covers_dir.join(&filename);
-        let tmp = self.covers_dir.join(format!("{filename}.tmp"));
-        fs::write(&tmp, &buf).ok()?;
-        fs::rename(&tmp, &dest).ok()?;
+        slotone_core::path_safety::atomic_write_bytes(&dest, "tmp", &buf).ok()?;
         Some(filename)
     }
 
