@@ -55,6 +55,10 @@ pub struct SnapshotMeta {
     /// Additive field (defaults to `None` on legacy v1 snapshot manifests).
     #[serde(default)]
     pub health_warning: Option<String>,
+    /// Tokenized portable save root (e.g. `{winDocuments}/My Games/Hades`) for cross-PC restores.
+    /// Additive field (defaults to `None` on legacy v1 snapshot manifests).
+    #[serde(default)]
+    pub portable_root: Option<String>,
 }
 
 impl SnapshotMeta {

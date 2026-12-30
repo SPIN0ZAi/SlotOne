@@ -224,6 +224,7 @@ cargo build --release
 - `#![forbid(unsafe_code)]` across the entire `slotone-core` crate
 - Atomic unique temp-file (`PID + seq`) + `sync_all` + rename writes and advisory OS vault locks (`.slotone.lock`) across every blob, snapshot manifest, telemetry write, and restored file
 - Single-pass SHA-256 + Zstd `put_file` streaming with source size/mtime stability verification (zero TOCTOU blob corruption)
+- Staged atomic folder-swap snapshot restore with SHA-256 pre-verification, stale-file cleanup, and automatic cross-PC user-profile path resolution
 - Empty or sharply shrunken snapshots are flagged (`health_warning`) and can never evict the last healthy backup during `clean`
 - Zero external cloud daemons, zero analytics, zero API keys stored in git
 - Strict allowlisted external browser links (`store.steampowered.com`, `steamcommunity.com`, `pcgamingwiki.com`, `gamebanana.com`, `www.nexusmods.com`, and verified open-source save repositories)

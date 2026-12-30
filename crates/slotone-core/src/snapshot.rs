@@ -1,16 +1,18 @@
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::discovery::system_template_vars;
 use crate::error::{Result, SlotOneError, io_err};
 use crate::path_safety::{
-    current_device_name, format_unix_utc, now_unix_secs, safe_join, validate_vault_id,
-    walk_save_tree,
+    current_device_name, format_unix_utc, now_unix_secs, safe_join, sync_dir_best_effort,
+    unique_temp_path, validate_vault_id, walk_save_tree,
 };
+use crate::rescue::{expand_portable_template, to_portable_template};
 use crate::store::{FileEntry, SnapshotMeta, Vault, compute_tree_hash};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -87,6 +89,13 @@ pub fn create_snapshot(
     let now = now_unix_secs();
     let short_hash = &tree_hash[..8];
     let id = format!("{now}-{short_hash}");
+    let vars = system_template_vars();
+    let tpl = to_portable_template(source_root, &vars);
+    let portable_root = if tpl.starts_with('{') {
+        Some(tpl)
+    } else {
+        None
+    };
 
     let meta = SnapshotMeta {
         id,
@@ -106,6 +115,7 @@ pub fn create_snapshot(
         files,
         tree_hash,
         health_warning,
+        portable_root,
     };
 
     vault.write_snapshot(&meta)?;
@@ -140,12 +150,100 @@ fn detect_snapshot_health_warning(
     None
 }
 
-/// Restore a snapshot to `target_root` (defaults to the recorded `source_root`).
+/// Resolve a snapshot's `source_root` onto the active machine using its portable template
+/// or legacy user-profile directory mapping when `source_root` originated on another PC/user.
+pub fn resolve_cross_pc_source_root(
+    snap: &SnapshotMeta,
+    vars: &HashMap<String, String>,
+) -> PathBuf {
+    let raw = Path::new(&snap.source_root);
+    if raw.exists() {
+        return raw.to_path_buf();
+    }
+
+    if let Some(ref tpl) = snap.portable_root {
+        let expanded = expand_portable_template(tpl, &snap.source_root, vars);
+        if expanded.to_string_lossy() != snap.source_root {
+            return expanded;
+        }
+    }
+
+    // Fallback for legacy v1 synced snapshots lacking `portable_root`: remap
+    // `<drive>:/Users/<other>/<tail>`, `/home/<other>/<tail>`, or `/Users/<other>/<tail>`.
+    let norm = snap.source_root.replace('\\', "/");
+    if let Some(tail) = extract_profile_subpath(&norm) {
+        let tail_low = tail.to_ascii_lowercase();
+        let known_mappings = [
+            ("appdata/roaming/", "winAppData"),
+            ("appdata/local/", "winLocalAppData"),
+            ("documents/", "winDocuments"),
+            ("saved games/", "winSavedGames"),
+            (".config/", "xdgConfig"),
+            (".local/share/", "xdgData"),
+        ];
+        for (prefix, var_key) in known_mappings {
+            if tail_low.starts_with(prefix)
+                && let Some(base) = vars.get(var_key)
+                && !base.trim().is_empty()
+            {
+                return push_clean_segments(PathBuf::from(base), &tail[prefix.len()..]);
+            }
+        }
+        if let Some(home) = vars.get("home")
+            && !home.trim().is_empty()
+        {
+            return push_clean_segments(PathBuf::from(home), tail);
+        }
+    }
+
+    raw.to_path_buf()
+}
+
+fn extract_profile_subpath(norm: &str) -> Option<&str> {
+    let bytes = norm.as_bytes();
+    let after_root = if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && &bytes[1..3] == b":/"
+    {
+        let rest = &norm[3..];
+        let low = rest.to_ascii_lowercase();
+        low.starts_with("users/").then(|| &rest[6..])?
+    } else if let Some(rest) = norm.strip_prefix("/home/") {
+        rest
+    } else if norm.len() >= 7 && norm[..7].eq_ignore_ascii_case("/users/") {
+        &norm[7..]
+    } else {
+        return None;
+    };
+
+    let (user, tail) = after_root.split_once('/')?;
+    if user.is_empty()
+        || user.eq_ignore_ascii_case("public")
+        || user.eq_ignore_ascii_case("default")
+        || tail.is_empty()
+    {
+        return None;
+    }
+    Some(tail)
+}
+
+fn push_clean_segments(mut base: PathBuf, rel: &str) -> PathBuf {
+    for seg in rel.split('/') {
+        if !seg.is_empty() && seg != "." && seg != ".." {
+            base.push(seg);
+        }
+    }
+    base
+}
+
+/// Restore a snapshot to `target_root` (defaults to the recorded `source_root`, remapped
+/// for the current machine if synced from another PC).
 ///
 /// Directly addresses Ludusavi #423: ALWAYS creates missing destination directories and
 /// files safely (never fails just because the game folder was wiped or reinstalled!).
-/// When `create_safety_backup` is true and `target_root` already exists with files,
-/// takes an automatic pre-restore safety snapshot first so a rollback can itself be undone.
+///
+/// Performs a **staged atomic swap**: all blobs are first decompressed and SHA-256 verified
+/// into a sibling staging folder before touching the live save directory, leaving existing
+/// saves 100% intact if any blob fails verification or decompression, and cleanly removing
+/// stale post-snapshot files on success.
 pub fn restore_snapshot(
     vault: &Vault,
     game_id: &str,
@@ -153,10 +251,32 @@ pub fn restore_snapshot(
     target_root_override: Option<&Path>,
     create_safety_backup: bool,
 ) -> Result<RestoreReport> {
+    let vars = system_template_vars();
+    restore_snapshot_with_vars(
+        vault,
+        game_id,
+        snapshot_id,
+        target_root_override,
+        create_safety_backup,
+        &vars,
+    )
+}
+
+/// Testable / variable-injectable implementation of `restore_snapshot`.
+pub fn restore_snapshot_with_vars(
+    vault: &Vault,
+    game_id: &str,
+    snapshot_id: &str,
+    target_root_override: Option<&Path>,
+    create_safety_backup: bool,
+    vars: &HashMap<String, String>,
+) -> Result<RestoreReport> {
     let snap = vault.load_snapshot(game_id, snapshot_id)?;
     let dest_root = target_root_override
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(&snap.source_root));
+        .unwrap_or_else(|| resolve_cross_pc_source_root(&snap, vars));
+
+    let _vault_lock = vault.lock_exclusive()?;
 
     let mut safety_snapshot_id = None;
     if create_safety_backup && dest_root.exists() {
@@ -177,14 +297,69 @@ pub fn restore_snapshot(
         }
     }
 
-    // Ensure destination exists even if wiped completely (Ludusavi #423)
-    fs::create_dir_all(&dest_root).map_err(|e| io_err(&dest_root, e))?;
+    // Resolve top-level symlink/junction target so atomic swap replaces files inside the
+    // linked directory without clobbering the user's symlink/NTFS junction.
+    let swap_target = if fs::symlink_metadata(&dest_root).is_ok_and(|m| m.file_type().is_symlink())
+    {
+        fs::canonicalize(&dest_root).unwrap_or_else(|_| dest_root.clone())
+    } else {
+        dest_root.clone()
+    };
+
+    // Single regular file destination (already atomic via read_blob_to_file temp+sync+rename)
+    if fs::metadata(&swap_target).is_ok_and(|m| m.is_file()) && snap.files.len() == 1 {
+        vault.read_blob_to_file(&snap.files[0].sha256, &swap_target)?;
+        return Ok(RestoreReport {
+            restored_files: 1,
+            safety_snapshot_id,
+            target_root: dest_root.display().to_string(),
+        });
+    }
+
+    if let Some(parent) = swap_target.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
+    }
+
+    // 1. Decompress & SHA-256 verify ALL entries into sibling staging dir before touching live saves
+    let stage_dir = unique_temp_path(&swap_target, "slotone.restore.staging");
+    fs::create_dir_all(&stage_dir).map_err(|e| io_err(&stage_dir, e))?;
 
     let mut restored_files = 0usize;
-    for entry in &snap.files {
-        let dest_path = safe_join(&dest_root, &entry.rel_path)?;
-        vault.read_blob_to_file(&entry.sha256, &dest_path)?;
-        restored_files += 1;
+    let stage_res = (|| -> Result<()> {
+        for entry in &snap.files {
+            let staged_path = safe_join(&stage_dir, &entry.rel_path)?;
+            vault.read_blob_to_file(&entry.sha256, &staged_path)?;
+            restored_files += 1;
+        }
+        Ok(())
+    })();
+    if let Err(e) = stage_res {
+        let _ = fs::remove_dir_all(&stage_dir);
+        return Err(e);
+    }
+
+    // 2. Atomically swap staged directory into place (with rollback if final rename fails)
+    if swap_target.exists() {
+        let rollback_dir = unique_temp_path(&swap_target, "slotone.restore.old");
+        if let Err(e) = fs::rename(&swap_target, &rollback_dir) {
+            let _ = fs::remove_dir_all(&stage_dir);
+            return Err(io_err(&swap_target, e));
+        }
+        if let Err(e) = fs::rename(&stage_dir, &swap_target) {
+            let _ = fs::rename(&rollback_dir, &swap_target);
+            let _ = fs::remove_dir_all(&stage_dir);
+            return Err(io_err(&swap_target, e));
+        }
+        sync_dir_best_effort(&swap_target);
+        let _ = fs::remove_dir_all(&rollback_dir);
+    } else {
+        if let Err(e) = fs::rename(&stage_dir, &swap_target) {
+            let _ = fs::remove_dir_all(&stage_dir);
+            return Err(io_err(&swap_target, e));
+        }
+        sync_dir_best_effort(&swap_target);
     }
 
     Ok(RestoreReport {
