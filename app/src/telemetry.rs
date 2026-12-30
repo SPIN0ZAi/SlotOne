@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -317,6 +316,7 @@ fn capped_dir_size(root: &Path, max_files: usize) -> u64 {
 #[cfg(windows)]
 fn read_windows_exe_version(exe: &Path) -> Option<String> {
     use std::os::windows::process::CommandExt;
+    use std::process::Command;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     if !exe.is_file() {
         return None;

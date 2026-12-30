@@ -4,7 +4,8 @@ All notable changes to SlotOne are documented here.
 
 ## Unreleased
 
-### Fixed (Phase 1 — Vault Safety & Sync Security)
+### Fixed (Phase 1 — Vault Safety, Sync Security & CI)
+- **CI Gate:** Enforced `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets -- -D warnings` on `verify-linux` (matching `verify-windows`), added apt retry/timeout flags on Ubuntu runners, and scoped `std::process::Command` in `telemetry.rs` to `#[cfg(windows)]` so Linux builds compile warning-free.
 - **Bug 1:** Empty or sharply shrunken save snapshots (`file_count == 0`, `total_bytes == 0`, `<10%` of last healthy size when `>= 1024 B`, or `<25%` of last healthy file count when `>= 4` files) are now flagged with additive `health_warning` metadata (`SnapshotMeta::is_healthy()`). `Vault::clean` tracks healthy and unhealthy snapshots separately so an emptied or shrunken save folder can never evict the last healthy backup. Legacy v1 snapshot JSON files without `health_warning` continue to load cleanly and are treated as unhealthy if empty or zero-byte.
 - CLI `slotone snapshot` prints a `WARNING:` line on stderr and `slotone history` displays `[UNHEALTHY: ...]` tags when a snapshot is flagged.
 - **Bug 2:** Strict character-set validation (`validate_vault_id` restricting IDs to `[A-Za-z0-9_-]{1,128}` and `validate_sha256_hex` requiring 64 lowercase hex digits) is now enforced on every snapshot manifest, `game_id`, `snapshot_id`, `parent_snapshot_id`, `tree_hash`, `FileEntry` (`rel_path`, `sha256`), and blob path/index loaded from disk or synced via `sync_vaults`.
