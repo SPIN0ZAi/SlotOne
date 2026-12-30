@@ -573,3 +573,161 @@ fn smart_save_installer_unwrap_remap_block_and_undo() {
         b"original-progress"
     );
 }
+
+/// Phase 1, Bug 1: An emptied or sharply shrunken save folder must NEVER push out
+/// the last healthy snapshot during `Vault::clean`.
+#[test]
+fn empty_and_shrunken_snapshots_never_evict_last_good() {
+    let tmp = tempdir().unwrap();
+    let vault = Vault::open(tmp.path().join("vault")).unwrap();
+    let save_dir = tmp.path().join("save_data");
+    fs::create_dir_all(&save_dir).unwrap();
+
+    for i in 0..5 {
+        fs::write(save_dir.join(format!("slot{i}.sav")), vec![0x42 + i; 2048]).unwrap();
+    }
+
+    let (good, created) = create_snapshot(
+        &vault,
+        "test-rpg",
+        "Test RPG",
+        "custom",
+        &save_dir,
+        Some("Healthy run".into()),
+        true,
+    )
+    .unwrap();
+    assert!(created);
+    assert!(good.is_healthy());
+    assert!(good.health_warning.is_none());
+    assert_eq!(good.file_count, 5);
+    assert_eq!(good.total_bytes, 10 * 1024);
+
+    // Simulate a wiped/emptied save folder on the next backup
+    for i in 0..5 {
+        fs::remove_file(save_dir.join(format!("slot{i}.sav"))).unwrap();
+    }
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let (empty_snap, empty_created) = create_snapshot(
+        &vault, "test-rpg", "Test RPG", "custom", &save_dir, None, true,
+    )
+    .unwrap();
+    assert!(empty_created);
+    assert_eq!(empty_snap.file_count, 0);
+    assert!(!empty_snap.is_healthy());
+    assert!(empty_snap.health_warning.is_some());
+
+    // `clean(1)` must NOT evict `good` just because `empty_snap` is newer!
+    vault.clean(1).unwrap();
+    let remaining_ids: Vec<String> = vault
+        .list_snapshots("test-rpg")
+        .unwrap()
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    assert!(
+        remaining_ids.contains(&good.id),
+        "clean(1) evicted the last healthy snapshot! remaining={remaining_ids:?}"
+    );
+
+    // Simulate a sharply shrunken save (1 file, 100 bytes < 10% of 10 KiB)
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    fs::write(save_dir.join("slot0.sav"), vec![0x01; 100]).unwrap();
+    let (shrunken, _) = create_snapshot(
+        &vault, "test-rpg", "Test RPG", "custom", &save_dir, None, true,
+    )
+    .unwrap();
+    assert!(!shrunken.is_healthy());
+    assert!(
+        shrunken
+            .health_warning
+            .as_deref()
+            .is_some_and(|w| w.contains("shrank sharply"))
+    );
+
+    // Even with both an empty and a shrunken snapshot newer than `good`, `clean(1)` keeps `good`!
+    vault.clean(1).unwrap();
+    let after_shrunk_ids: Vec<String> = vault
+        .list_snapshots("test-rpg")
+        .unwrap()
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    assert!(
+        after_shrunk_ids.contains(&good.id),
+        "clean(1) evicted the last healthy snapshot after shrinkage! remaining={after_shrunk_ids:?}"
+    );
+    assert!(
+        after_shrunk_ids.contains(&shrunken.id),
+        "newest unhealthy snapshot should stay for forensics"
+    );
+    assert!(
+        !after_shrunk_ids.contains(&empty_snap.id),
+        "older unhealthy snapshot should be pruned when keep_last=1"
+    );
+
+    // Simulate a sharp file-count drop (5 files -> 1 file, same total size)
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    fs::write(save_dir.join("slot0.sav"), vec![0x99; 10 * 1024]).unwrap();
+    let (dropped_files, _) = create_snapshot(
+        &vault, "test-rpg", "Test RPG", "custom", &save_dir, None, true,
+    )
+    .unwrap();
+    assert!(!dropped_files.is_healthy());
+    assert!(
+        dropped_files
+            .health_warning
+            .as_deref()
+            .is_some_and(|w| w.contains("File count dropped"))
+    );
+
+    // Backwards compatibility: legacy v1 snapshot JSON with NO `health_warning` field
+    // and 0 files must still be treated as unhealthy and must not evict `good`.
+    let legacy_id = "2000000000-e3b0c442";
+    let legacy_path = vault
+        .game_snapshots_dir("test-rpg")
+        .join(format!("{legacy_id}.json"));
+    let legacy_json = serde_json::json!({
+        "id": legacy_id,
+        "game_id": "test-rpg",
+        "game_name": "Test RPG",
+        "source_kind": "custom",
+        "source_root": save_dir.display().to_string(),
+        "created_unix": 2000000000u64,
+        "created_utc": "2033-05-18T03:33:20Z",
+        "device": "OLD",
+        "note": null,
+        "pinned": false,
+        "parent_snapshot_id": null,
+        "file_count": 0,
+        "total_bytes": 0,
+        "stored_blob_bytes": 0,
+        "files": [],
+        "tree_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    });
+    fs::write(&legacy_path, legacy_json.to_string()).unwrap();
+    let loaded_legacy = vault.load_snapshot("test-rpg", legacy_id).unwrap();
+    assert!(!loaded_legacy.is_healthy());
+    assert!(loaded_legacy.health_warning.is_none());
+
+    vault.clean(1).unwrap();
+    let final_ids: Vec<String> = vault
+        .list_snapshots("test-rpg")
+        .unwrap()
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    assert!(final_ids.contains(&good.id));
+    assert!(vault.verify().unwrap().ok);
+
+    // Confirm all 5 original healthy files restore byte-for-byte
+    let restore_dir = tmp.path().join("restored");
+    let rep = restore_snapshot(&vault, "test-rpg", &good.id, Some(&restore_dir), false).unwrap();
+    assert_eq!(rep.restored_files, 5);
+    for i in 0..5 {
+        assert_eq!(
+            fs::read(restore_dir.join(format!("slot{i}.sav"))).unwrap(),
+            vec![0x42 + i; 2048]
+        );
+    }
+}

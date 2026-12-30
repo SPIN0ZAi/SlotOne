@@ -45,6 +45,17 @@ pub struct SnapshotMeta {
     pub files: Vec<FileEntry>,
     /// Deterministic SHA-256 hash over `(rel_path, size, sha256)` sorted lexicographically.
     pub tree_hash: String,
+    /// Present when the snapshot is empty or sharply shrunken compared to the last healthy backup.
+    /// Additive field (defaults to `None` on legacy v1 snapshot manifests).
+    #[serde(default)]
+    pub health_warning: Option<String>,
+}
+
+impl SnapshotMeta {
+    /// Returns `true` only when a snapshot holds non-empty save data and carries no health warning.
+    pub fn is_healthy(&self) -> bool {
+        self.file_count > 0 && self.total_bytes > 0 && self.health_warning.is_none()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -359,7 +370,13 @@ impl Vault {
     }
 
     /// Safely prune unpinned snapshots older than the newest `keep_last` per game, then
-    /// garbage-collect unreferenced blobs. Never deletes pinned snapshots or the latest snapshot.
+    /// garbage-collect unreferenced blobs.
+    ///
+    /// Retention guarantees:
+    /// - Pinned snapshots are never removed.
+    /// - Empty or flagged-unhealthy snapshots (`!snap.is_healthy()`) never consume a healthy
+    ///   retention slot and can never push out the newest `keep_last` healthy snapshot(s).
+    /// - Unhealthy snapshots are kept separately up to `keep_last` newest entries for forensics.
     ///
     /// Directly addresses Ludusavi #253 (safe cleanup ordering) & #269 (cleanup utility).
     pub fn clean(&self, keep_last: usize) -> Result<CleanReport> {
@@ -369,8 +386,26 @@ impl Vault {
 
         for gid in self.list_game_ids()? {
             let snaps = self.list_snapshots(&gid)?;
-            for (idx, snap) in snaps.iter().enumerate() {
-                if idx < effective_keep || snap.pinned {
+            let mut healthy_kept = 0usize;
+            let mut unhealthy_kept = 0usize;
+            for snap in &snaps {
+                let keep = if snap.pinned {
+                    true
+                } else if snap.is_healthy() {
+                    if healthy_kept < effective_keep {
+                        healthy_kept += 1;
+                        true
+                    } else {
+                        false
+                    }
+                } else if unhealthy_kept < effective_keep {
+                    unhealthy_kept += 1;
+                    true
+                } else {
+                    false
+                };
+
+                if keep {
                     for f in &snap.files {
                         live_blobs.insert(f.sha256.clone());
                     }
