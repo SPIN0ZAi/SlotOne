@@ -1558,10 +1558,56 @@
     } catch (err) { showToast(err.message); }
   });
   document.getElementById("btn-comm-refresh").addEventListener("click", () => selectedGame && loadCommunitySavesForGame(selectedGame, true));
+  function nexusSearchUrl(gameName) {
+    const raw = String(gameName || "").trim();
+    const key = raw.toLowerCase().replace(/[^a-z0-9]/g, "");
+    const slugs = {
+      grandtheftautov: "gta5",
+      gtav: "gta5",
+      grandtheftautovenhanced: "gta5enhanced",
+      gtavenhanced: "gta5enhanced",
+      grandtheftautoiv: "gta4",
+      gtaiv: "gta4",
+      grandtheftautosanandreas: "gtasanandreas",
+      bullyscholarshipedition: "bullyscholarshipedition",
+      bully: "bullyscholarshipedition",
+      lanoire: "lanoire",
+      reddeadredemption2: "reddeadredemption2",
+      alanwake2: "alanwake2",
+      alanwakeii: "alanwake2",
+      balatro: "balatro",
+      mouthwashing: "mouthwashing",
+      cyberpunk2077: "cyberpunk2077",
+      silenthill2: "silenthill2",
+      eldenring: "eldenring",
+      thelastofusparti: "thelastofuspart1",
+      thelastofuspart1: "thelastofuspart1",
+      thelastofuspartii: "thelastofuspart2",
+      thelastofuspart2: "thelastofuspart2",
+      godofwar: "godofwar",
+      godofwarragnark: "godofwarragnarok",
+      godofwarragnarok: "godofwarragnarok",
+      deltarune: "deltarune",
+      thewitcher3: "witcher3",
+      thewitcher3wildhunt: "witcher3",
+      falloutnewvegas: "newvegas",
+      falloutnv: "newvegas",
+      skyrimspecialedition: "skyrimspecialedition",
+      kingdomcomedeliverance: "kingdomcomedeliverance",
+      horizonzerodawn: "horizonzerodawn",
+      stardewvalley: "stardewvalley",
+      hollowknight: "hollowknight",
+    };
+    const slug = slugs[key];
+    if (slug) {
+      return `https://www.nexusmods.com/${slug}/mods?keyword=save`;
+    }
+    return `https://www.nexusmods.com/search?q=${encodeURIComponent(raw + " save")}`;
+  }
+
   document.getElementById("btn-comm-nexus").addEventListener("click", () => {
     if (!selectedGame) return;
-    const url = `https://www.nexusmods.com/search/?RH_ModList=nav:true,home:false,type:0,user_id:0,game_id:0,advfilt:true,search%5Bfilename%5D=${encodeURIComponent(selectedGame.gameName + " save")}`;
-    ipc("open_url", { url }).catch((e) => showToast(e.message));
+    ipc("open_url", { url: nexusSearchUrl(selectedGame.gameName) }).catch((e) => showToast(e.message));
   });
   document.getElementById("btn-comm-gb").addEventListener("click", () => {
     if (!selectedGame) return;
