@@ -1,13 +1,14 @@
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, io_err};
-use crate::store::Vault;
+use crate::path_safety::validate_vault_id;
+use crate::store::{SnapshotMeta, Vault};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncConflict {
@@ -36,6 +37,9 @@ pub struct SyncReport {
 /// Conflict rule: if both vaults have a newer head snapshot with different `tree_hash`
 /// and neither head is an ancestor of the other, **both snapshots are preserved** and a
 /// `SyncConflict` is reported instead of silently overwriting progress!
+///
+/// Security: validates every `game_id`, `snapshot_id`, relative path, and SHA-256 hash loaded
+/// from both vaults BEFORE copying any blobs or writing any snapshot metadata.
 pub fn sync_vaults(local: &Vault, remote: &Vault) -> Result<SyncReport> {
     let mut pushed_blobs = 0usize;
     let mut pulled_blobs = 0usize;
@@ -43,42 +47,48 @@ pub fn sync_vaults(local: &Vault, remote: &Vault) -> Result<SyncReport> {
     let mut pulled_snapshots = 0usize;
     let mut conflicts = Vec::new();
 
-    // 1. Copy missing blobs both directions (immutable content-addressed => always safe!)
-    let local_blobs = local.blob_index();
-    let remote_blobs = remote.blob_index();
+    // 1. Validate and load all snapshot manifests & blob indexes BEFORE writing a single byte!
+    let local_blobs = local.validated_blob_index()?;
+    let remote_blobs = remote.validated_blob_index()?;
 
+    let mut game_ids: BTreeSet<String> = BTreeSet::new();
+    for g in local.list_game_ids()? {
+        validate_vault_id(&g)?;
+        game_ids.insert(g);
+    }
+    for g in remote.list_game_ids()? {
+        validate_vault_id(&g)?;
+        game_ids.insert(g);
+    }
+
+    let mut per_game: BTreeMap<String, (Vec<SnapshotMeta>, Vec<SnapshotMeta>)> = BTreeMap::new();
+    for gid in &game_ids {
+        let l_snaps = local.list_snapshots(gid)?;
+        let r_snaps = remote.list_snapshots(gid)?;
+        per_game.insert(gid.clone(), (l_snaps, r_snaps));
+    }
+
+    // 2. Copy missing blobs both directions using validated SHA-256 destinations
     for (sha, src) in &local_blobs {
         if !remote_blobs.contains_key(sha) {
-            let dest = remote.blob_path(sha);
+            let dest = remote.try_blob_path(sha)?;
             copy_atomic(src, &dest)?;
             pushed_blobs += 1;
         }
     }
     for (sha, src) in &remote_blobs {
         if !local_blobs.contains_key(sha) {
-            let dest = local.blob_path(sha);
+            let dest = local.try_blob_path(sha)?;
             copy_atomic(src, &dest)?;
             pulled_blobs += 1;
         }
     }
 
-    // 2. Gather union of game IDs
-    let mut game_ids: BTreeSet<String> = BTreeSet::new();
-    for g in local.list_game_ids()? {
-        game_ids.insert(g);
-    }
-    for g in remote.list_game_ids()? {
-        game_ids.insert(g);
-    }
-
-    for gid in game_ids {
-        let l_snaps = local.list_snapshots(&gid)?;
-        let r_snaps = remote.list_snapshots(&gid)?;
-
+    // 3. Detect divergent heads BEFORE merging metadata, then merge validated snapshots
+    for (gid, (l_snaps, r_snaps)) in per_game {
         let l_ids: BTreeSet<&str> = l_snaps.iter().map(|s| s.id.as_str()).collect();
         let r_ids: BTreeSet<&str> = r_snaps.iter().map(|s| s.id.as_str()).collect();
 
-        // Detect divergent heads BEFORE merging metadata
         if let (Some(lh), Some(rh)) = (l_snaps.first(), r_snaps.first())
             && lh.id != rh.id
             && lh.tree_hash != rh.tree_hash

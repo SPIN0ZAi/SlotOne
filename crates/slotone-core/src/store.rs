@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::error::{Result, SlotOneError, io_err};
-use crate::path_safety::{format_unix_utc, now_unix_secs};
+use crate::path_safety::{
+    format_unix_utc, normalize_rel_path, now_unix_secs, validate_sha256_hex, validate_vault_id,
+};
 
 pub const VAULT_VERSION: u32 = 1;
 pub const ZSTD_LEVEL: i32 = 3;
@@ -55,6 +57,24 @@ impl SnapshotMeta {
     /// Returns `true` only when a snapshot holds non-empty save data and carries no health warning.
     pub fn is_healthy(&self) -> bool {
         self.file_count > 0 && self.total_bytes > 0 && self.health_warning.is_none()
+    }
+}
+
+impl SnapshotMeta {
+    /// Validate every untrusted identifier, relative file path, and SHA-256 digest
+    /// inside a snapshot manifest (used both before writing and when loading from disk/sync).
+    pub fn validate(&self) -> Result<()> {
+        validate_vault_id(&self.id)?;
+        validate_vault_id(&self.game_id)?;
+        if let Some(ref parent) = self.parent_snapshot_id {
+            validate_vault_id(parent)?;
+        }
+        validate_sha256_hex(&self.tree_hash)?;
+        for entry in &self.files {
+            normalize_rel_path(&entry.rel_path)?;
+            validate_sha256_hex(&entry.sha256)?;
+        }
+        Ok(())
     }
 }
 
@@ -141,6 +161,12 @@ impl Vault {
         self.snapshots_dir().join(game_id)
     }
 
+    /// Validated single-component snapshot directory for `game_id`.
+    pub fn try_game_snapshots_dir(&self, game_id: &str) -> Result<PathBuf> {
+        let valid = validate_vault_id(game_id)?;
+        Ok(self.snapshots_dir().join(valid))
+    }
+
     pub fn blob_path(&self, sha256_hex: &str) -> PathBuf {
         let prefix = sha256_hex.get(0..2).unwrap_or("00");
         self.blobs_dir()
@@ -148,11 +174,18 @@ impl Vault {
             .join(format!("{sha256_hex}.zst"))
     }
 
+    /// Validated blob path ensuring `sha256_hex` is strictly 64 lowercase hex characters.
+    pub fn try_blob_path(&self, sha256_hex: &str) -> Result<PathBuf> {
+        let valid = validate_sha256_hex(sha256_hex)?;
+        let prefix = &valid[0..2];
+        Ok(self.blobs_dir().join(prefix).join(format!("{valid}.zst")))
+    }
+
     /// Store raw bytes as a deduplicated Zstd blob if not already present.
     /// Returns `(sha256_hex, raw_size, compressed_blob_size)`.
     pub fn put_file(&self, src: &Path) -> Result<(String, u64, u64)> {
         let (sha, raw_size) = sha256_file(src)?;
-        let blob_path = self.blob_path(&sha);
+        let blob_path = self.try_blob_path(&sha)?;
         if blob_path.exists() {
             let existing_len = fs::metadata(&blob_path)
                 .map_err(|e| io_err(&blob_path, e))?
@@ -183,7 +216,7 @@ impl Vault {
 
     /// Decompress a blob directly to `dest` via atomic temp-file + rename, verifying SHA-256.
     pub fn read_blob_to_file(&self, sha256_hex: &str, dest: &Path) -> Result<()> {
-        let blob_path = self.blob_path(sha256_hex);
+        let blob_path = self.try_blob_path(sha256_hex)?;
         if !blob_path.exists() {
             return Err(SlotOneError::CorruptVault(format!(
                 "missing blob {sha256_hex}"
@@ -226,7 +259,8 @@ impl Vault {
     }
 
     pub fn write_snapshot(&self, meta: &SnapshotMeta) -> Result<PathBuf> {
-        let dir = self.game_snapshots_dir(&meta.game_id);
+        meta.validate()?;
+        let dir = self.try_game_snapshots_dir(&meta.game_id)?;
         fs::create_dir_all(&dir).map_err(|e| io_err(&dir, e))?;
         let path = dir.join(format!("{}.json", meta.id));
         atomic_write_json(&path, meta)?;
@@ -246,16 +280,18 @@ impl Vault {
                 .map_err(|e| io_err(entry.path(), e))?
                 .is_dir()
             {
-                ids.push(entry.file_name().to_string_lossy().into_owned());
+                let name = entry.file_name().to_string_lossy().into_owned();
+                validate_vault_id(&name)?;
+                ids.push(name);
             }
         }
         ids.sort();
         Ok(ids)
     }
 
-    /// List snapshots for a game, newest first.
+    /// List snapshots for a game, newest first, validating every manifest ID, path & hash.
     pub fn list_snapshots(&self, game_id: &str) -> Result<Vec<SnapshotMeta>> {
-        let dir = self.game_snapshots_dir(game_id);
+        let dir = self.try_game_snapshots_dir(game_id)?;
         if !dir.exists() {
             return Ok(Vec::new());
         }
@@ -264,8 +300,22 @@ impl Vault {
             let entry = entry.map_err(|e| io_err(&dir, e))?;
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) == Some("json") {
+                let stem = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .ok_or_else(|| SlotOneError::UnsafePath(path.display().to_string()))?;
+                validate_vault_id(stem)?;
                 let raw = fs::read_to_string(&path).map_err(|e| io_err(&path, e))?;
                 let meta: SnapshotMeta = serde_json::from_str(&raw)?;
+                meta.validate()?;
+                if meta.game_id != game_id || meta.id != stem {
+                    return Err(SlotOneError::UnsafePath(format!(
+                        "snapshot manifest identity mismatch in '{}': expected {game_id}/{stem}, found {}/{}",
+                        path.display(),
+                        meta.game_id,
+                        meta.id
+                    )));
+                }
                 snaps.push(meta);
             }
         }
@@ -278,16 +328,26 @@ impl Vault {
     }
 
     pub fn load_snapshot(&self, game_id: &str, snapshot_id: &str) -> Result<SnapshotMeta> {
+        let valid_gid = validate_vault_id(game_id)?;
+        let valid_sid = validate_vault_id(snapshot_id)?;
         let path = self
-            .game_snapshots_dir(game_id)
-            .join(format!("{snapshot_id}.json"));
+            .try_game_snapshots_dir(valid_gid)?
+            .join(format!("{valid_sid}.json"));
         if !path.exists() {
             return Err(SlotOneError::SnapshotNotFound(format!(
                 "{game_id}/{snapshot_id}"
             )));
         }
         let raw = fs::read_to_string(&path).map_err(|e| io_err(&path, e))?;
-        Ok(serde_json::from_str(&raw)?)
+        let meta: SnapshotMeta = serde_json::from_str(&raw)?;
+        meta.validate()?;
+        if meta.game_id != valid_gid || meta.id != valid_sid {
+            return Err(SlotOneError::UnsafePath(format!(
+                "snapshot manifest identity mismatch: expected {valid_gid}/{valid_sid}, found {}/{}",
+                meta.game_id, meta.id
+            )));
+        }
+        Ok(meta)
     }
 
     pub fn toggle_pin(
@@ -331,7 +391,7 @@ impl Vault {
         let mut missing_blobs = Vec::new();
         let mut corrupt_blobs = Vec::new();
         for sha in &needed {
-            let p = self.blob_path(sha);
+            let p = self.try_blob_path(sha)?;
             if !p.exists() {
                 missing_blobs.push(sha.clone());
                 continue;
@@ -411,7 +471,7 @@ impl Vault {
                     }
                 } else {
                     let path = self
-                        .game_snapshots_dir(&gid)
+                        .try_game_snapshots_dir(&gid)?
                         .join(format!("{}.json", snap.id));
                     if path.exists() {
                         fs::remove_file(&path).map_err(|e| io_err(&path, e))?;
@@ -486,22 +546,48 @@ impl Vault {
 
     /// Return deduplicated map of `sha256 -> blob_path` across all blobs on disk.
     pub fn blob_index(&self) -> BTreeMap<String, PathBuf> {
+        self.validated_blob_index().unwrap_or_default()
+    }
+
+    /// Strictly enumerate blobs on disk, rejecting any invalid prefix or non-SHA256 filename.
+    pub fn validated_blob_index(&self) -> Result<BTreeMap<String, PathBuf>> {
         let mut map = BTreeMap::new();
-        if let Ok(prefixes) = fs::read_dir(self.blobs_dir()) {
-            for p in prefixes.flatten() {
-                if let Ok(files) = fs::read_dir(p.path()) {
-                    for f in files.flatten() {
-                        let path = f.path();
-                        if path.extension().and_then(|e| e.to_str()) == Some("zst")
-                            && let Some(stem) = path.file_stem()
-                        {
-                            map.insert(stem.to_string_lossy().into_owned(), path);
-                        }
+        let blobs_root = self.blobs_dir();
+        if !blobs_root.exists() {
+            return Ok(map);
+        }
+        for p in fs::read_dir(&blobs_root).map_err(|e| io_err(&blobs_root, e))? {
+            let p = p.map_err(|e| io_err(&blobs_root, e))?;
+            if !p.file_type().map_err(|e| io_err(p.path(), e))?.is_dir() {
+                continue;
+            }
+            let prefix_name = p.file_name().to_string_lossy().into_owned();
+            if prefix_name.len() != 2
+                || !prefix_name
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            {
+                return Err(SlotOneError::UnsafePath(format!("blobs/{prefix_name}")));
+            }
+            for f in fs::read_dir(p.path()).map_err(|e| io_err(p.path(), e))? {
+                let f = f.map_err(|e| io_err(p.path(), e))?;
+                let path = f.path();
+                if path.extension().and_then(|e| e.to_str()) == Some("zst") {
+                    let stem = path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .ok_or_else(|| SlotOneError::UnsafePath(path.display().to_string()))?;
+                    let sha = validate_sha256_hex(stem)?;
+                    if !sha.starts_with(&prefix_name) {
+                        return Err(SlotOneError::UnsafePath(format!(
+                            "blob prefix mismatch: {prefix_name}/{sha}"
+                        )));
                     }
+                    map.insert(sha.to_string(), path);
                 }
             }
         }
-        map
+        Ok(map)
     }
 }
 

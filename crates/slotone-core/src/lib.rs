@@ -23,7 +23,10 @@ pub use launcher::{
     launch_game_target, link_save_to_game, normalize_match_key,
 };
 pub use manifest::{CustomGamesFile, DriftWarning, GameDefinition, parse_ludusavi_manifest_yaml};
-pub use path_safety::{format_bytes, format_unix_utc, normalize_rel_path, safe_join, slugify_id};
+pub use path_safety::{
+    format_bytes, format_unix_utc, normalize_rel_path, safe_join, slugify_id, validate_sha256_hex,
+    validate_vault_id,
+};
 pub use rescue::{
     RescueExportReport, RescueGameEntry, RescueManifest, RescuePreviewGame, RescuePreviewReport,
     RescueRestoreReport, expand_portable_template, export_rescue_pack, inspect_rescue_pack,

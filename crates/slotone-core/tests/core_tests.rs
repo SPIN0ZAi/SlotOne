@@ -731,3 +731,133 @@ fn empty_and_shrunken_snapshots_never_evict_last_good() {
         );
     }
 }
+
+/// Phase 1, Bug 2: A tampered remote vault JSON containing path traversal in `game_id`,
+/// `id`, `parent_snapshot_id`, `sha256`, `tree_hash`, or `rel_path` must NEVER write files
+/// outside the local vault during `sync_vaults`.
+#[test]
+fn sync_rejects_tampered_remote_ids_and_hashes() {
+    use slotone_core::{validate_sha256_hex, validate_vault_id};
+
+    // Strict ID & SHA-256 character-set checks
+    assert!(validate_vault_id("steam-1091500-7656119").is_ok());
+    assert!(validate_vault_id("my_game_01").is_ok());
+    assert!(validate_vault_id("").is_err());
+    assert!(validate_vault_id("..").is_err());
+    assert!(validate_vault_id("../evil").is_err());
+    assert!(validate_vault_id("bad/id").is_err());
+    assert!(validate_vault_id("bad\\id").is_err());
+    assert!(validate_vault_id("has space").is_err());
+    assert!(validate_sha256_hex(&"a".repeat(64)).is_ok());
+    assert!(validate_sha256_hex(&"A".repeat(64)).is_err());
+    assert!(validate_sha256_hex("not-hex").is_err());
+
+    let valid_sha = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    let base_snap = |id: &str, game_id: &str, tree_hash: &str, files: serde_json::Value| {
+        serde_json::json!({
+            "id": id,
+            "game_id": game_id,
+            "game_name": "Legit Game",
+            "source_kind": "custom",
+            "source_root": "C:\\Saves\\Legit",
+            "created_unix": 1_700_000_000u64,
+            "created_utc": "2023-11-14T22:13:20Z",
+            "device": "EVIL",
+            "note": null,
+            "pinned": false,
+            "parent_snapshot_id": null,
+            "file_count": 0,
+            "total_bytes": 0,
+            "stored_blob_bytes": 0,
+            "files": files,
+            "tree_hash": tree_hash
+        })
+    };
+
+    // 1. Traversal in JSON `game_id` (`../../../escaped_game`) must abort before touching local vault
+    let tmp = tempdir().unwrap();
+    let local_root = tmp.path().join("sandbox/local_vault");
+    let local = Vault::open(&local_root).unwrap();
+    let remote = Vault::open(tmp.path().join("tampered_remote")).unwrap();
+    let remote_snap_dir = remote.snapshots_dir().join("legit-game");
+    fs::create_dir_all(&remote_snap_dir).unwrap();
+    fs::write(
+        remote_snap_dir.join("pwned.json"),
+        base_snap(
+            "pwned",
+            "../../../escaped_game",
+            valid_sha,
+            serde_json::json!([]),
+        )
+        .to_string(),
+    )
+    .unwrap();
+
+    assert!(sync_vaults(&local, &remote).is_err());
+    assert!(!tmp.path().join("escaped_game/pwned.json").exists());
+    assert!(!local.snapshots_dir().join("legit-game").exists());
+
+    // 2. Traversal in JSON `id` or filename mismatch must be rejected
+    fs::write(
+        remote_snap_dir.join("pwned.json"),
+        base_snap(
+            "../../pwned",
+            "legit-game",
+            valid_sha,
+            serde_json::json!([]),
+        )
+        .to_string(),
+    )
+    .unwrap();
+    assert!(sync_vaults(&local, &remote).is_err());
+
+    // 3. Invalid file entry `sha256` or `rel_path` must be rejected
+    fs::write(
+        remote_snap_dir.join("pwned.json"),
+        base_snap(
+            "pwned",
+            "legit-game",
+            valid_sha,
+            serde_json::json!([{
+                "rel_path": "../../outside.sav",
+                "size": 10,
+                "sha256": valid_sha,
+                "mtime_unix": null
+            }]),
+        )
+        .to_string(),
+    )
+    .unwrap();
+    assert!(sync_vaults(&local, &remote).is_err());
+
+    fs::write(
+        remote_snap_dir.join("pwned.json"),
+        base_snap(
+            "pwned",
+            "legit-game",
+            valid_sha,
+            serde_json::json!([{
+                "rel_path": "slot0.sav",
+                "size": 10,
+                "sha256": "../../badhash",
+                "mtime_unix": null
+            }]),
+        )
+        .to_string(),
+    )
+    .unwrap();
+    assert!(sync_vaults(&local, &remote).is_err());
+
+    // 4. Invalid blob filename in remote `blobs/` must be rejected before copying
+    fs::remove_dir_all(remote.snapshots_dir()).unwrap();
+    fs::create_dir_all(remote.snapshots_dir()).unwrap();
+    let bad_blob_dir = remote.blobs_dir().join("aa");
+    fs::create_dir_all(&bad_blob_dir).unwrap();
+    fs::write(bad_blob_dir.join("not-a-sha256.zst"), b"bad").unwrap();
+    assert!(sync_vaults(&local, &remote).is_err());
+
+    // 5. Direct vault methods also reject traversal IDs and non-SHA hashes
+    assert!(local.load_snapshot("../evil", "snap").is_err());
+    assert!(local.try_blob_path("../evil").is_err());
+    assert!(create_snapshot(&local, "../evil", "Evil", "custom", tmp.path(), None, true).is_err());
+}

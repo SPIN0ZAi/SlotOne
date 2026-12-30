@@ -100,6 +100,29 @@ pub fn expand_template(template: &str, vars: &HashMap<String, String>) -> Result
     Ok(PathBuf::from(normalized))
 }
 
+/// Validate any vault identifier (`game_id`, `snapshot_id`, `parent_snapshot_id`) against a
+/// strict single-segment character set (`[A-Za-z0-9_-]`, 1..=128 chars).
+/// Rejects path traversal (`..`, `.`), separators (`/`, `\`), drive colons, whitespace, and nulls.
+pub fn validate_vault_id(raw: &str) -> Result<&str> {
+    if raw.is_empty()
+        || raw.len() > 128
+        || !raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(SlotOneError::UnsafePath(raw.to_string()));
+    }
+    Ok(raw)
+}
+
+/// Validate a lowercase 64-character SHA-256 hex digest loaded from disk or network metadata.
+pub fn validate_sha256_hex(raw: &str) -> Result<&str> {
+    if raw.len() != 64 || !raw.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err(SlotOneError::UnsafePath(raw.to_string()));
+    }
+    Ok(raw)
+}
+
 /// Produce a deterministic lowercase slug suitable for filesystem IDs.
 pub fn slugify_id(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
