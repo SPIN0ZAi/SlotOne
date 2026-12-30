@@ -228,7 +228,8 @@ cargo build --release
 - Empty or sharply shrunken snapshots are flagged (`health_warning`) and can never evict the last healthy backup during `clean`
 - Zero external cloud daemons, zero analytics, zero API keys stored in git
 - Strict allowlisted external browser links (`store.steampowered.com`, `steamcommunity.com`, `pcgamingwiki.com`, `gamebanana.com`, `www.nexusmods.com`, and verified open-source save repositories)
-- Strict ID (`[A-Za-z0-9_-]`) and 64-char SHA-256 hex validation across vault reads, writes, and `sync` before any file copy occurs
+- Strict ID (`[A-Za-z0-9_-]`) and 64-char SHA-256 hex validation across vault reads, writes, and `sync` before any file copy occurs, plus Zstd + SHA-256 verification on synced blobs
+- HTTPS domain allowlist enforced on every HTTP download redirect hop (`.redirects(0)`) so community downloads cannot bounce to untrusted hosts
 - Deletion tombstones (`tombstones/<game_id>.json`) keep pruned unpinned snapshots from resurrecting across `sync`, while protecting pinned peer backups
 - Empty or corrupt snapshot JSON manifests are quarantined to `quarantine/<game_id>/` and surfaced in `verify` instead of locking history or cleanup
 - Cycle-guarded save-tree traversal (`walk_save_tree`) safely follows symlinks and Windows NTFS junctions without infinite loops or broken-link crashes
