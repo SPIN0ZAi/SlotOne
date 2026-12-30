@@ -1056,3 +1056,115 @@ fn corrupt_and_empty_snapshots_are_quarantined() {
     .unwrap();
     assert!(vault.list_snapshots("rpg").is_err());
 }
+
+/// Phase 1, Bug 5: Non-cyclic symlinks / Windows NTFS junctions inside save folders must
+/// be discovered, sized, snapshotted, and rescued cleanly, while cycles and broken links
+/// must never panic or loop infinitely.
+#[test]
+fn symlinks_and_junctions_followed_without_cycles() {
+    use slotone_core::discovery::{list_save_files, quick_dir_stats};
+    use slotone_core::{DiscoveredSave, export_rescue_pack};
+
+    let tmp = tempdir().unwrap();
+    let external_target = tmp.path().join("external_dlc_saves");
+    fs::create_dir_all(&external_target).unwrap();
+    fs::write(external_target.join("dlc_slot.sav"), b"dlc-progress-bytes").unwrap();
+
+    let save_dir = tmp.path().join("game_saves");
+    fs::create_dir_all(&save_dir).unwrap();
+    fs::write(save_dir.join("main.sav"), b"main-progress").unwrap();
+
+    let linked_sub = save_dir.join("dlc_link");
+    let cycle_link = external_target.join("loop_back");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(&external_target, &linked_sub).unwrap();
+        symlink(&save_dir, &cycle_link).unwrap();
+        // Broken dangling symlink should be skipped gracefully without aborting snapshot
+        symlink(
+            tmp.path().join("nonexistent.sav"),
+            save_dir.join("broken.sav"),
+        )
+        .unwrap();
+    }
+
+    #[cfg(windows)]
+    {
+        let create_junction = |link: &std::path::Path, target: &std::path::Path| {
+            let status = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .status()
+                .expect("spawn cmd mklink /J");
+            assert!(status.success(), "mklink /J failed for {}", link.display());
+        };
+        create_junction(&linked_sub, &external_target);
+        create_junction(&cycle_link, &save_dir);
+    }
+
+    // 1. Discovery stats & file listing must follow the non-cyclic link without looping
+    let (count, bytes, _mtime) = quick_dir_stats(&save_dir);
+    assert_eq!(count, 2, "expected main.sav + dlc_link/dlc_slot.sav");
+    assert_eq!(
+        bytes,
+        (b"main-progress".len() + b"dlc-progress-bytes".len()) as u64
+    );
+    let listed = list_save_files(&save_dir, 20);
+    assert_eq!(listed.len(), 2);
+
+    // 2. Snapshot + restore must preserve both main.sav and dlc_link/dlc_slot.sav
+    let vault = Vault::open(tmp.path().join("vault")).unwrap();
+    let (snap, created) = create_snapshot(
+        &vault,
+        "linked-rpg",
+        "Linked RPG",
+        "custom",
+        &save_dir,
+        None,
+        true,
+    )
+    .unwrap();
+    assert!(created);
+    assert_eq!(snap.file_count, 2);
+    assert!(snap.files.iter().any(|f| f.rel_path == "main.sav"));
+    assert!(
+        snap.files
+            .iter()
+            .any(|f| f.rel_path == "dlc_link/dlc_slot.sav")
+    );
+
+    let restored = tmp.path().join("restored_saves");
+    restore_snapshot(&vault, "linked-rpg", &snap.id, Some(&restored), false).unwrap();
+    assert_eq!(
+        fs::read(restored.join("main.sav")).unwrap(),
+        b"main-progress"
+    );
+    assert_eq!(
+        fs::read(restored.join("dlc_link/dlc_slot.sav")).unwrap(),
+        b"dlc-progress-bytes"
+    );
+
+    // 3. Rescue pack export also handles linked saves cleanly without infinite recursion
+    let ds = DiscoveredSave {
+        game_id: "linked-rpg".into(),
+        game_name: "Linked RPG".into(),
+        source_kind: "custom".into(),
+        source_app: "Custom".into(),
+        external_id: None,
+        path: save_dir.clone(),
+        exists: true,
+        file_count: count,
+        total_bytes: bytes,
+        last_modified_unix: None,
+        playtime: None,
+        cover_url: None,
+        cover_local_path: None,
+        note: None,
+    };
+    let rescue_zip = tmp.path().join("rescue.zip");
+    let r_rep = export_rescue_pack(&[ds], &rescue_zip, None, None, |_, _, _| {}).unwrap();
+    assert_eq!(r_rep.files_packed, 2);
+}
