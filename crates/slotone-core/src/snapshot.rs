@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Result, SlotOneError, io_err};
 use crate::path_safety::{
     current_device_name, format_unix_utc, normalize_rel_path, now_unix_secs, safe_join,
+    validate_vault_id,
 };
 use crate::store::{FileEntry, SnapshotMeta, Vault, compute_tree_hash};
 
@@ -40,6 +41,7 @@ pub fn create_snapshot(
     note: Option<String>,
     skip_if_unchanged: bool,
 ) -> Result<(SnapshotMeta, bool)> {
+    validate_vault_id(game_id)?;
     if !source_root.exists() {
         return Err(SlotOneError::GameNotFound(
             source_root.display().to_string(),

@@ -225,7 +225,8 @@ cargo build --release
 - Atomic temp-file + rename writes for every blob, snapshot manifest, telemetry write, and restored save file
 - Empty or sharply shrunken snapshots are flagged (`health_warning`) and can never evict the last healthy backup during `clean`
 - Zero external cloud daemons, zero analytics, zero API keys stored in git
-- Strictly allowlisted external browser links (`store.steampowered.com`, `steamcommunity.com`, `pcgamingwiki.com`, `gamebanana.com`, `www.nexusmods.com`, and verified open-source save repositories)
+- Strict allowlisted external browser links (`store.steampowered.com`, `steamcommunity.com`, `pcgamingwiki.com`, `gamebanana.com`, `www.nexusmods.com`, and verified open-source save repositories)
+- Strict ID (`[A-Za-z0-9_-]`) and 64-char SHA-256 hex validation across vault reads, writes, and `sync` before any file copy occurs
 - Direct safe executable spawning (no shell string interpolation)
 
 ---
