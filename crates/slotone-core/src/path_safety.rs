@@ -1,9 +1,11 @@
 #![forbid(unsafe_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
-use crate::error::{Result, SlotOneError};
+use crate::error::{Result, SlotOneError, io_err};
 
 /// Normalize any Windows/Unix relative path separator to POSIX `/` and reject
 /// traversal components, drive prefixes, absolute roots, or null bytes.
@@ -197,4 +199,177 @@ pub fn current_device_name() -> String {
     std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
         .unwrap_or_else(|_| std::env::consts::OS.to_string())
+}
+
+#[derive(Debug, Clone)]
+pub struct WalkedFile {
+    pub abs_path: PathBuf,
+    pub rel_path: String,
+    pub size: u64,
+    pub modified_unix: Option<u64>,
+}
+
+const MAX_SAVE_WALK_DEPTH: usize = 64;
+
+fn metadata_mtime_unix(md: &fs::Metadata) -> Option<u64> {
+    md.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+}
+
+/// Safely walk a game save root (file or directory), following non-cyclic symlinks and
+/// Windows NTFS junctions while skipping cyclic links, dangling symlinks, and temp files.
+pub fn walk_save_tree(root: &Path, skip_unreadable_dirs: bool) -> Result<Vec<WalkedFile>> {
+    let mut results = Vec::new();
+    let root_meta = match fs::metadata(root) {
+        Ok(m) => m,
+        Err(e) => {
+            if skip_unreadable_dirs {
+                return Ok(results);
+            }
+            return Err(io_err(root, e));
+        }
+    };
+
+    if root_meta.is_file() {
+        let name = root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .ok_or_else(|| SlotOneError::UnsafePath(root.display().to_string()))?;
+        let rel_path = normalize_rel_path(&name)?;
+        results.push(WalkedFile {
+            abs_path: root.to_path_buf(),
+            rel_path,
+            size: root_meta.len(),
+            modified_unix: metadata_mtime_unix(&root_meta),
+        });
+        return Ok(results);
+    }
+
+    if !root_meta.is_dir() {
+        return Ok(results);
+    }
+
+    let mut ancestors = HashSet::new();
+    if let Ok(canon) = fs::canonicalize(root) {
+        ancestors.insert(canon);
+    }
+    walk_save_dir_recursive(
+        root,
+        root,
+        0,
+        &mut ancestors,
+        &mut results,
+        skip_unreadable_dirs,
+    )?;
+    results.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    Ok(results)
+}
+
+fn walk_save_dir_recursive(
+    root: &Path,
+    dir: &Path,
+    depth: usize,
+    ancestors: &mut HashSet<PathBuf>,
+    results: &mut Vec<WalkedFile>,
+    skip_unreadable_dirs: bool,
+) -> Result<()> {
+    if depth >= MAX_SAVE_WALK_DEPTH {
+        eprintln!(
+            "slotone: max directory depth ({MAX_SAVE_WALK_DEPTH}) reached at '{}'",
+            dir.display()
+        );
+        return Ok(());
+    }
+
+    let entries = match fs::read_dir(dir) {
+        Ok(it) => it,
+        Err(e) => {
+            if skip_unreadable_dirs {
+                return Ok(());
+            }
+            return Err(io_err(dir, e));
+        }
+    };
+
+    for entry_res in entries {
+        let entry = match entry_res {
+            Ok(e) => e,
+            Err(e) => {
+                if skip_unreadable_dirs {
+                    continue;
+                }
+                return Err(io_err(dir, e));
+            }
+        };
+        let path = entry.path();
+        if path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.ends_with(".slotone.tmp"))
+        {
+            continue;
+        }
+
+        // `fs::metadata` follows symlinks and Windows junctions so linked saves are discovered.
+        let md = match fs::metadata(&path) {
+            Ok(m) => m,
+            Err(e) => {
+                let is_link = entry.file_type().is_ok_and(|ft| ft.is_symlink());
+                if is_link || skip_unreadable_dirs {
+                    eprintln!(
+                        "slotone: skipping unreadable or dangling link '{}': {e}",
+                        path.display()
+                    );
+                    continue;
+                }
+                return Err(io_err(&path, e));
+            }
+        };
+
+        if md.is_dir() {
+            match fs::canonicalize(&path) {
+                Ok(canon) => {
+                    if ancestors.insert(canon.clone()) {
+                        let sub = walk_save_dir_recursive(
+                            root,
+                            &path,
+                            depth + 1,
+                            ancestors,
+                            results,
+                            skip_unreadable_dirs,
+                        );
+                        ancestors.remove(&canon);
+                        sub?;
+                    } else {
+                        eprintln!(
+                            "slotone: skipping cyclic symlink/junction '{}'",
+                            path.display()
+                        );
+                    }
+                }
+                Err(e) => {
+                    if !skip_unreadable_dirs {
+                        eprintln!(
+                            "slotone: skipping non-canonical directory '{}': {e}",
+                            path.display()
+                        );
+                    }
+                }
+            }
+        } else if md.is_file() {
+            let rel_os = path
+                .strip_prefix(root)
+                .map_err(|_| SlotOneError::UnsafePath(path.display().to_string()))?;
+            let rel_posix = normalize_rel_path(&rel_os.to_string_lossy())?;
+            results.push(WalkedFile {
+                abs_path: path,
+                rel_path: rel_posix,
+                size: md.len(),
+                modified_unix: metadata_mtime_unix(&md),
+            });
+        }
+    }
+    Ok(())
 }

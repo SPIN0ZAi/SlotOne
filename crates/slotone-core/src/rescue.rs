@@ -13,7 +13,9 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::discovery::{DiscoveredSave, system_template_vars};
 use crate::error::{Result, SlotOneError, io_err};
-use crate::path_safety::{format_unix_utc, normalize_rel_path, safe_join, slugify_id};
+use crate::path_safety::{
+    format_unix_utc, normalize_rel_path, safe_join, slugify_id, walk_save_tree,
+};
 use crate::snapshot::create_snapshot;
 use crate::store::Vault;
 
@@ -188,81 +190,32 @@ pub fn export_rescue_pack(
             continue;
         }
         let safe_gid = slugify_id(&save.game_id);
-        let is_file = save.path.is_file();
+        let is_file = fs::metadata(&save.path).is_ok_and(|m| m.is_file());
         let mut file_records = Vec::new();
-
-        if is_file {
-            if let Ok(raw) = fs::read(&save.path) {
-                let fname = save
-                    .path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "save.bin".into());
-                let rel = normalize_rel_path(&fname)?;
-                let archive_path = format!("saves/{safe_gid}/{rel}");
-                let hash = sha256_hex(&raw);
-                let opts = SimpleFileOptions::default()
-                    .compression_method(CompressionMethod::Deflated)
-                    .large_file(raw.len() as u64 >= 500 * 1024 * 1024);
-                zip.start_file(&archive_path, opts)
-                    .map_err(|e| SlotOneError::ManifestParse(format!("ZIP write error: {e}")))?;
-                zip.write_all(&raw).map_err(|e| io_err(&tmp_path, e))?;
-                total_files += 1;
-                total_raw_bytes = total_raw_bytes.saturating_add(raw.len() as u64);
-                file_records.push(RescueFileRecord {
-                    archive_path,
-                    rel_path: rel,
-                    size_bytes: raw.len() as u64,
-                    sha256: hash,
-                });
+        for wf in walk_save_tree(&save.path, true).unwrap_or_default() {
+            let Ok(mut f) = File::open(&wf.abs_path) else {
+                continue;
+            };
+            let mut buf = Vec::new();
+            if f.read_to_end(&mut buf).is_err() {
+                continue;
             }
-        } else {
-            let mut stack = vec![save.path.clone()];
-            while let Some(dir) = stack.pop() {
-                let Ok(entries) = fs::read_dir(&dir) else {
-                    continue;
-                };
-                for entry in entries.flatten() {
-                    let p = entry.path();
-                    let Ok(ft) = entry.file_type() else {
-                        continue;
-                    };
-                    if ft.is_dir() {
-                        stack.push(p);
-                    } else if ft.is_file() {
-                        let Ok(rel_os) = p.strip_prefix(&save.path) else {
-                            continue;
-                        };
-                        let Ok(rel) = normalize_rel_path(&rel_os.to_string_lossy()) else {
-                            continue;
-                        };
-                        let Ok(mut f) = File::open(&p) else {
-                            continue;
-                        };
-                        let mut buf = Vec::new();
-                        if f.read_to_end(&mut buf).is_err() {
-                            continue;
-                        }
-                        let archive_path = format!("saves/{safe_gid}/{rel}");
-                        let hash = sha256_hex(&buf);
-                        let opts = SimpleFileOptions::default()
-                            .compression_method(CompressionMethod::Deflated)
-                            .large_file(buf.len() as u64 >= 500 * 1024 * 1024);
-                        zip.start_file(&archive_path, opts).map_err(|e| {
-                            SlotOneError::ManifestParse(format!("ZIP write error: {e}"))
-                        })?;
-                        zip.write_all(&buf).map_err(|e| io_err(&tmp_path, e))?;
-                        total_files += 1;
-                        total_raw_bytes = total_raw_bytes.saturating_add(buf.len() as u64);
-                        file_records.push(RescueFileRecord {
-                            archive_path,
-                            rel_path: rel,
-                            size_bytes: buf.len() as u64,
-                            sha256: hash,
-                        });
-                    }
-                }
-            }
+            let archive_path = format!("saves/{safe_gid}/{}", wf.rel_path);
+            let hash = sha256_hex(&buf);
+            let opts = SimpleFileOptions::default()
+                .compression_method(CompressionMethod::Deflated)
+                .large_file(buf.len() as u64 >= 500 * 1024 * 1024);
+            zip.start_file(&archive_path, opts)
+                .map_err(|e| SlotOneError::ManifestParse(format!("ZIP write error: {e}")))?;
+            zip.write_all(&buf).map_err(|e| io_err(&tmp_path, e))?;
+            total_files += 1;
+            total_raw_bytes = total_raw_bytes.saturating_add(buf.len() as u64);
+            file_records.push(RescueFileRecord {
+                archive_path,
+                rel_path: wf.rel_path,
+                size_bytes: buf.len() as u64,
+                sha256: hash,
+            });
         }
 
         if !file_records.is_empty() {

@@ -3,14 +3,13 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, SlotOneError, io_err};
 use crate::path_safety::{
-    current_device_name, format_unix_utc, normalize_rel_path, now_unix_secs, safe_join,
-    validate_vault_id,
+    current_device_name, format_unix_utc, now_unix_secs, safe_join, validate_vault_id,
+    walk_save_tree,
 };
 use crate::store::{FileEntry, SnapshotMeta, Vault, compute_tree_hash};
 
@@ -48,28 +47,23 @@ pub fn create_snapshot(
         ));
     }
 
-    let collected = collect_files(source_root)?;
+    let collected = walk_save_tree(source_root, false)?;
     let mut files = Vec::with_capacity(collected.len());
     let mut total_bytes = 0u64;
     let mut stored_blob_bytes = 0u64;
     let mut seen_hashes = std::collections::HashSet::new();
 
-    for (abs_path, rel_posix) in collected {
-        let (sha, raw_size, blob_size) = vault.put_file(&abs_path)?;
-        let mtime_unix = fs::metadata(&abs_path)
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs());
+    for wf in collected {
+        let (sha, raw_size, blob_size) = vault.put_file(&wf.abs_path)?;
         total_bytes += raw_size;
         if seen_hashes.insert(sha.clone()) {
             stored_blob_bytes += blob_size;
         }
         files.push(FileEntry {
-            rel_path: rel_posix,
+            rel_path: wf.rel_path,
             size: raw_size,
             sha256: sha,
-            mtime_unix,
+            mtime_unix: wf.modified_unix,
         });
     }
 
@@ -236,45 +230,4 @@ pub fn diff_snapshots(older: &SnapshotMeta, newer: &SnapshotMeta) -> SnapshotDif
         modified,
         unchanged,
     }
-}
-
-fn collect_files(root: &Path) -> Result<Vec<(PathBuf, String)>> {
-    let mut results = Vec::new();
-    if root.is_file() {
-        let name = root
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .ok_or_else(|| SlotOneError::UnsafePath(root.display().to_string()))?;
-        let rel = normalize_rel_path(&name)?;
-        results.push((root.to_path_buf(), rel));
-        return Ok(results);
-    }
-
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        for entry in fs::read_dir(&dir).map_err(|e| io_err(&dir, e))? {
-            let entry = entry.map_err(|e| io_err(&dir, e))?;
-            let path = entry.path();
-            let ft = entry.file_type().map_err(|e| io_err(&path, e))?;
-            if ft.is_dir() {
-                stack.push(path);
-            } else if ft.is_file() {
-                // Skip temporary atomic write artifacts
-                if path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.ends_with(".slotone.tmp"))
-                {
-                    continue;
-                }
-                let rel_os = path
-                    .strip_prefix(root)
-                    .map_err(|_| SlotOneError::UnsafePath(path.display().to_string()))?;
-                let rel_str = rel_os.to_string_lossy();
-                let rel_posix = normalize_rel_path(&rel_str)?;
-                results.push((path, rel_posix));
-            }
-        }
-    }
-    Ok(results)
 }

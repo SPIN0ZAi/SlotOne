@@ -3,12 +3,11 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
 use crate::manifest::{CustomGamesFile, GameDefinition, resolve_existing_paths};
-use crate::path_safety::slugify_id;
+use crate::path_safety::{slugify_id, walk_save_tree};
 
 /// File extensions treated as strong indicators that a directory holds real game saves.
 pub const SAVE_EXTENSIONS: &[&str] = &[
@@ -1485,47 +1484,16 @@ pub fn make_custom_game(
 }
 
 /// Fast recursive file count, byte sum & latest modification timestamp.
+/// Follows non-cyclic symlinks and NTFS junctions safely via `walk_save_tree`.
 pub fn quick_dir_stats(root: &Path) -> (usize, u64, Option<u64>) {
-    let mtime_of = |p: &Path| {
-        fs::metadata(p)
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
-    };
-    if root.is_file() {
-        let len = fs::metadata(root).map(|m| m.len()).unwrap_or(0);
-        return (1, len, mtime_of(root));
-    }
-    let mut count = 0usize;
+    let files = walk_save_tree(root, true).unwrap_or_default();
+    let count = files.len();
     let mut bytes = 0u64;
     let mut latest: Option<u64> = None;
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(ft) = entry.file_type() else {
-                continue;
-            };
-            if ft.is_dir() {
-                stack.push(path);
-            } else if ft.is_file() {
-                count += 1;
-                if let Ok(md) = fs::metadata(&path) {
-                    bytes += md.len();
-                    if let Some(t) = md
-                        .modified()
-                        .ok()
-                        .and_then(|x| x.duration_since(UNIX_EPOCH).ok())
-                        .map(|d| d.as_secs())
-                    {
-                        latest = Some(latest.map_or(t, |cur| cur.max(t)));
-                    }
-                }
-            }
+    for wf in files {
+        bytes = bytes.saturating_add(wf.size);
+        if let Some(t) = wf.modified_unix {
+            latest = Some(latest.map_or(t, |cur| cur.max(t)));
         }
     }
     (count, bytes, latest)
@@ -1533,48 +1501,11 @@ pub fn quick_dir_stats(root: &Path) -> (usize, u64, Option<u64>) {
 
 /// List individual save files inside a game save root (capped for snappy UI browsing).
 pub fn list_save_files(root: &Path, limit: usize) -> Vec<(String, u64, Option<u64>)> {
-    let mut files = Vec::new();
-    if root.is_file() {
-        let md = fs::metadata(root).ok();
-        let size = md.as_ref().map(|m| m.len()).unwrap_or(0);
-        let mt = md
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs());
-        let name = root
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        return vec![(name, size, mt)];
-    }
-
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(ft) = entry.file_type() else {
-                continue;
-            };
-            if ft.is_dir() {
-                stack.push(path);
-            } else if ft.is_file() {
-                let rel = path
-                    .strip_prefix(root)
-                    .map(|r| r.to_string_lossy().replace('\\', "/"))
-                    .unwrap_or_else(|_| entry.file_name().to_string_lossy().into_owned());
-                let md = fs::metadata(&path).ok();
-                let size = md.as_ref().map(|m| m.len()).unwrap_or(0);
-                let mt = md
-                    .and_then(|m| m.modified().ok())
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs());
-                files.push((rel, size, mt));
-            }
-        }
-    }
+    let mut files: Vec<(String, u64, Option<u64>)> = walk_save_tree(root, true)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|wf| (wf.rel_path, wf.size, wf.modified_unix))
+        .collect();
     files.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
     files.truncate(limit);
     files
