@@ -4,6 +4,9 @@ All notable changes to SlotOne are documented here.
 
 ## Unreleased
 
+### Fixed (Roadmap v2 — Phase 1: Finish the Safety Work)
+- **Backup Health Warnings in Desktop App:** Surfaced `SnapshotMeta.health_warning` (plus legacy zero-file/zero-byte `!is_healthy()` fallback via `SnapshotMeta::effective_health_warning()`) across the desktop app—including a top-of-drawer warning banner (`#drawer-health-banner`), amber warning badges and plain-language warning callouts on flagged backups in **Saves**, warning indicators on Library cards/rows, Right-Rail avatars, Home showcase/activity cards, multi-folder `saveRoots`, and immediate backup toast alerts—using theme design tokens only and player-facing wording (`"Go back to this save"`).
+
 ### Added (Phase 1 Exit Gate)
 - **Property Tests & Fuzz Harnesses:** Added `crates/slotone-core/tests/proptest_vault.rs` (`proptest` coverage for `normalize_rel_path`, `safe_join`, `validate_vault_id`, `validate_sha256_hex`, snapshot dedup + roundtrip restore, and `Vault::clean` healthy/pinned retention invariants) and standalone `crates/slotone-core/fuzz/` harnesses (`manifest`, `snapshot_meta`, `archive`). Fixed a `proptest`-discovered Windows drive/ADS path-segment escape (`"\u{1}/a:"` / `"sub/C:"`) in `path_safety::normalize_rel_path` and `safe_join`.
 

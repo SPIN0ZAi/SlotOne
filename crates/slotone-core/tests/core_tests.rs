@@ -709,6 +709,12 @@ fn empty_and_shrunken_snapshots_never_evict_last_good() {
     let loaded_legacy = vault.load_snapshot("test-rpg", legacy_id).unwrap();
     assert!(!loaded_legacy.is_healthy());
     assert!(loaded_legacy.health_warning.is_none());
+    assert!(
+        loaded_legacy
+            .effective_health_warning()
+            .is_some_and(|w| w.contains("0 files"))
+    );
+    assert!(good.effective_health_warning().is_none());
 
     vault.clean(1).unwrap();
     let final_ids: Vec<String> = vault

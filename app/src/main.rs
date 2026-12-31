@@ -311,9 +311,7 @@ fn run_cli(args: &[String]) -> Result<(), String> {
                 for s in &snaps {
                     let pin = if s.pinned { " [PIN]" } else { "" };
                     let warn = s
-                        .health_warning
-                        .as_deref()
-                        .or_else(|| (!s.is_healthy()).then_some("Empty or zero-byte snapshot"))
+                        .effective_health_warning()
                         .map(|w| format!(" [UNHEALTHY: {w}]"))
                         .unwrap_or_default();
                     let note = s

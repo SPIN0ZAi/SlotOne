@@ -85,6 +85,73 @@
     return svg;
   }
 
+  function snapshotHealthWarning(snap) {
+    if (!snap) return null;
+    if (snap.health_warning) return String(snap.health_warning);
+    if (snap.healthWarning) return String(snap.healthWarning);
+    if (snap.file_count === 0 || snap.fileCount === 0) {
+      return "Empty save folder (0 files) — cannot replace last healthy backup";
+    }
+    if (snap.total_bytes === 0) {
+      return "Save files total 0 bytes — cannot replace last healthy backup";
+    }
+    return null;
+  }
+
+  function formatBackupWarningForPlayer(rawWarning, snap = null) {
+    const raw = String(rawWarning || "");
+    if (!raw) return "";
+    if (raw.includes("0 files") || snap?.file_count === 0 || snap?.fileCount === 0) {
+      return "Save folder was empty (0 files). Your previous good save is still safe.";
+    }
+    if (raw.includes("total 0 bytes") || snap?.total_bytes === 0) {
+      return "Save files were 0 B. Your previous good save is still safe.";
+    }
+    const shrunkMatch = raw.match(/\((\d+)\s*->\s*(\d+)\s*bytes/i);
+    if (shrunkMatch) {
+      const prevBytes = Number(shrunkMatch[1]);
+      const curBytes = Number(shrunkMatch[2]);
+      return `Save size dropped sharply (${formatBytes(prevBytes)} → ${formatBytes(curBytes)}). Check before using — your previous good save is still safe.`;
+    }
+    const filesMatch = raw.match(/\((\d+)\s*->\s*(\d+)\s*files/i);
+    if (filesMatch) {
+      return `File count dropped sharply (${filesMatch[1]} → ${filesMatch[2]} files). Check before using — your previous good save is still safe.`;
+    }
+    return raw.replace(/\bsnapshot\b/gi, "save");
+  }
+
+  function shortWarningChipLabel(rawWarning, snap = null) {
+    const raw = String(rawWarning || "");
+    if (raw.includes("0 files") || raw.includes("total 0 bytes") || snap?.file_count === 0 || snap?.total_bytes === 0) {
+      return "Empty save";
+    }
+    if (raw.includes("shrank sharply") || raw.includes("File count dropped")) {
+      return "Smaller save";
+    }
+    return "Check save";
+  }
+
+  function syncDrawerHealthBanner(g, snaps = null) {
+    const banner = document.getElementById("drawer-health-banner");
+    if (!banner) return;
+    let latestSnap = Array.isArray(snaps) && snaps.length > 0 ? snaps[0] : null;
+    let warn = latestSnap ? snapshotHealthWarning(latestSnap) : (g?.latestHealthWarning || null);
+    if (!warn && Array.isArray(g?.saveRoots)) {
+      const rootWithWarn = g.saveRoots.find((r) => r.latestHealthWarning);
+      if (rootWithWarn) warn = rootWithWarn.latestHealthWarning;
+    }
+    if (!warn) {
+      banner.classList.add("hidden");
+      banner.replaceChildren();
+      return;
+    }
+    banner.replaceChildren(
+      el("div", "drawer-health-title", "Latest backup looks empty or smaller than usual"),
+      el("div", null, formatBackupWarningForPlayer(warn, latestSnap)),
+    );
+    banner.classList.remove("hidden");
+  }
+
   function patchGameElements(g) {
     const esc = CSS.escape(g.gameId);
     document.querySelectorAll(`[data-game-id="${esc}"]`).forEach((el) => {
@@ -920,8 +987,14 @@
       play.appendChild(createPlayIconSvg());
       play.addEventListener("click", (e) => { e.stopPropagation(); g.canPlay ? launchGame(g) : takeSnapshot(g); });
       const bdg = document.createElement("span");
-      bdg.className = "show-badge" + (g.snapshotCount > 0 ? " ok" : "");
-      bdg.textContent = g.snapshotCount > 0 ? "✓" : (PLAT_META[g.sourceKind]?.short || "?");
+      if (g.latestHealthWarning) {
+        bdg.className = "show-badge warn";
+        bdg.textContent = "!";
+        bdg.title = formatBackupWarningForPlayer(g.latestHealthWarning);
+      } else {
+        bdg.className = "show-badge" + (g.snapshotCount > 0 ? " ok" : "");
+        bdg.textContent = g.snapshotCount > 0 ? "✓" : (PLAT_META[g.sourceKind]?.short || "?");
+      }
       top.append(play, bdg); card.appendChild(top);
 
       const info = document.createElement("div"); info.className = "show-info";
@@ -935,13 +1008,19 @@
 
     const snap = recentSnapshots[0];
     const actIcon = document.getElementById("act-icon"); actIcon.replaceChildren();
+    const actBadge = document.getElementById("act-badge");
+    actBadge.classList.remove("act-badge-warn");
     const target = snap ? allGames.find((x) => x.gameId === snap.gameId) : allGames[0];
     if (snap) {
-      document.getElementById("activity-heading").textContent = "Latest Snapshot";
+      const snapWarn = snapshotHealthWarning(snap);
+      document.getElementById("activity-heading").textContent = snapWarn ? "Backup Needs a Check" : "Latest Backup";
       document.getElementById("act-title").textContent = snap.gameName;
-      document.getElementById("act-badge").textContent = `${snap.sourceApp || snap.sourceKind} · ${snap.pinned ? "Pinned" : "Saved"}`;
+      actBadge.textContent = `${snap.sourceApp || snap.sourceKind} · ${snapWarn ? shortWarningChipLabel(snapWarn, snap) : (snap.pinned ? "Pinned" : "Saved")}`;
+      if (snapWarn) actBadge.classList.add("act-badge-warn");
       document.getElementById("act-time").textContent = snap.createdUtc.slice(0, 16).replace("T", " ");
-      document.getElementById("act-sub").textContent = `${pluralFiles(snap.fileCount)} · ${snap.totalFormatted}`;
+      document.getElementById("act-sub").textContent = snapWarn
+        ? formatBackupWarningForPlayer(snapWarn, snap)
+        : `${pluralFiles(snap.fileCount)} · ${snap.totalFormatted}`;
     } else if (target) {
       document.getElementById("activity-heading").textContent = "Ready to Protect";
       document.getElementById("act-title").textContent = target.gameName;
@@ -988,7 +1067,9 @@
       btn.type = "button"; btn.className = "avatar-btn";
       btn.dataset.gameId = g.gameId;
       btn.dataset.imgClass = "slotone-img";
-      btn.title = `${g.gameName} (${g.sourceApp || g.sourceKind})`;
+      btn.title = g.latestHealthWarning
+        ? `${g.gameName} (${g.sourceApp || g.sourceKind}) — ${shortWarningChipLabel(g.latestHealthWarning)}`
+        : `${g.gameName} (${g.sourceApp || g.sourceKind})`;
       const inner = document.createElement("div"); inner.className = "av-inner img-slot";
       inner.style.background = posterGradient(g);
       const fb = document.createElement("span"); fb.textContent = monogram(g.gameName); inner.appendChild(fb);
@@ -998,7 +1079,11 @@
         inner.appendChild(im);
       }
       const dot = document.createElement("span"); dot.className = "av-dot";
-      dot.style.background = g.snapshotCount > 0 ? "var(--ok)" : "var(--coral-bright)";
+      if (g.latestHealthWarning) {
+        dot.classList.add("av-dot-warn");
+      } else {
+        dot.style.background = g.snapshotCount > 0 ? "var(--ok)" : "var(--coral-bright)";
+      }
       btn.append(inner, dot);
       btn.addEventListener("click", () => openDrawer(g));
       qaHost.appendChild(btn);
@@ -1083,7 +1168,11 @@
       const info = el("div", "memcard-info");
       info.append(
         el("div", "memcard-name", mc.gameName),
-        el("div", "memcard-sub", `PS2 Memory Card · ${mc.totalFormatted} · ${mc.snapshotCount} snap(s)`),
+        el(
+          "div",
+          "memcard-sub",
+          `PS2 Memory Card · ${mc.totalFormatted} · ${mc.snapshotCount} backup(s)${mc.latestHealthWarning ? ` · ${shortWarningChipLabel(mc.latestHealthWarning)}` : ""}`,
+        ),
       );
       const btn = document.createElement("button"); btn.type = "button"; btn.className = "btn-glass-sm"; btn.style.padding = "5px 11px"; btn.textContent = "Snapshot";
       btn.addEventListener("click", () => takeSnapshot({ gameId: mc.gameId, gameName: mc.gameName, sourceKind: mc.sourceKind, path: mc.path }));
@@ -1130,7 +1219,11 @@
         const pChip = document.createElement("span"); pChip.className = "chip";
         pChip.textContent = (PLAT_META[g.sourceKind] || { label: g.sourceKind }).label;
         top.appendChild(pChip);
-        if (g.favorite) {
+        if (g.latestHealthWarning) {
+          const wChip = el("span", "chip chip-warn", shortWarningChipLabel(g.latestHealthWarning));
+          wChip.title = formatBackupWarningForPlayer(g.latestHealthWarning);
+          top.appendChild(wChip);
+        } else if (g.favorite) {
           const fc = document.createElement("span"); fc.className = "chip chip-fav"; fc.textContent = "★";
           top.appendChild(fc);
         } else if (g.canPlay) {
@@ -1174,6 +1267,11 @@
         const md = document.createElement("div"); md.className = "list-cell"; md.textContent = relativeTime(g.lastModifiedUnix);
 
         const acts = document.createElement("div"); acts.className = "list-actions";
+        if (g.latestHealthWarning) {
+          const wc = el("span", "chip chip-warn", shortWarningChipLabel(g.latestHealthWarning));
+          wc.title = formatBackupWarningForPlayer(g.latestHealthWarning);
+          acts.appendChild(wc);
+        }
         if (g.favorite) {
           const fc = document.createElement("span"); fc.className = "chip chip-fav"; fc.textContent = "★";
           acts.appendChild(fc);
@@ -1323,6 +1421,9 @@
           document.createTextNode(` · ${r.totalFormatted} (${pluralFiles(r.fileCount)})`),
           el("code", null, r.path),
         );
+        if (r.latestHealthWarning) {
+          meta.appendChild(el("div", "root-warn", formatBackupWarningForPlayer(r.latestHealthWarning)));
+        }
         const btns = el("div", "root-btns");
         const sb = document.createElement("button"); sb.type = "button"; sb.className = "btn-coral"; sb.style.padding = "4px 9px"; sb.style.fontSize = "10.5px"; sb.textContent = "Snap";
         sb.addEventListener("click", () => takeSnapshot({ gameId: r.gameId, gameName: g.gameName, sourceKind: r.sourceKind, path: r.path }));
@@ -1338,6 +1439,7 @@
 
     syncDrawerHero(g);
     syncLiveTimer(g);
+    syncDrawerHealthBanner(g);
     document.getElementById("meta-played").textContent = g.totalPlayedSeconds ? formatDuration(g.totalPlayedSeconds) : (g.playtime ? formatPlaytime(g.playtime) : "—");
     document.getElementById("meta-last-played").textContent = g.lastPlayedUnix ? relativeTime(g.lastPlayedUnix) : "Never";
     document.getElementById("meta-disk-ver").textContent = g.hasSave === false ? "Scanning…" : `${g.totalFormatted}`;
@@ -1427,32 +1529,49 @@
       const data = await ipc("history", { gameId: g.gameId });
       const snaps = data.snapshots || [];
       document.getElementById("dtab-snap-count").textContent = String(snaps.length);
+      if (selectedGame && selectedGame.gameId === g.gameId) {
+        syncDrawerHealthBanner(g, snaps);
+      }
       if (!snaps.length) {
         const p = el("p", "empty");
         p.append(
-          document.createTextNode("No snapshots yet. Click "),
+          document.createTextNode("No backups yet. Click "),
           el("strong", null, "Snapshot Now"),
-          document.createTextNode(" to create checkpoint #1."),
+          document.createTextNode(" to save backup #1."),
         );
         host.replaceChildren(p);
         return;
       }
       host.replaceChildren();
       for (const s of snaps) {
-        const card = document.createElement("div"); card.className = "snap-card";
+        const warn = snapshotHealthWarning(s);
+        const card = document.createElement("div");
+        card.className = warn ? "snap-card snap-card-warn" : "snap-card";
         const top = el("div", "snap-top");
+        const chips = el("div", "snap-chips");
+        if (warn) {
+          chips.appendChild(el("span", "chip chip-warn", shortWarningChipLabel(warn, s)));
+        }
+        if (s.pinned) {
+          chips.appendChild(el("span", "chip chip-ok", "PINNED"));
+        } else if (!warn) {
+          chips.appendChild(el("span", "chip", s.tree_hash.slice(0, 8)));
+        }
         top.append(
           el("span", "snap-time", s.created_utc.replace("T", " ").replace("Z", " UTC")),
-          el("span", `chip ${s.pinned ? "chip-ok" : ""}`.trim(), s.pinned ? "PINNED" : s.tree_hash.slice(0, 8)),
+          chips,
         );
         const meta = el("div", "snap-meta", `${pluralFiles(s.file_count)} · ${formatBytes(s.total_bytes)} raw · ${s.device}`);
         card.append(top, meta);
+        if (warn) {
+          card.appendChild(el("div", "snap-warning", formatBackupWarningForPlayer(warn, s)));
+        }
         if (s.note) { const n = document.createElement("div"); n.className = "snap-note"; n.textContent = s.note; card.appendChild(n); }
         const actions = document.createElement("div"); actions.className = "snap-actions";
         if (g.canPlay) {
-          const lp = document.createElement("button"); lp.type = "button"; lp.className = "btn-coral"; lp.style.padding = "5px 12px";
+          const lp = document.createElement("button"); lp.type = "button"; lp.className = "btn-coral btn-compact";
           lp.textContent = "▶ Load & Play";
-          lp.title = "Safely backs up current save, restores this snapshot, and launches the game";
+          lp.title = "Safely backs up current save, goes back to this save, and launches the game";
           lp.addEventListener("click", async () => {
             try {
               const rep = await ipc("restore_and_play", { gameId: g.gameId, snapshotId: s.id });
@@ -1462,15 +1581,15 @@
           });
           actions.appendChild(lp);
         }
-        const rb = document.createElement("button"); rb.type = "button"; rb.className = "btn-glass-sm"; rb.style.padding = "5px 11px"; rb.textContent = "Restore";
+        const rb = document.createElement("button"); rb.type = "button"; rb.className = "btn-glass-sm btn-compact"; rb.textContent = "Go back to this save";
         rb.addEventListener("click", async () => {
           try {
             const rep = await ipc("restore", { gameId: g.gameId, snapshotId: s.id });
-            showToast(`Restored ${rep.report.restored_files} file(s) safely (auto pre-restore backup kept).`);
+            showToast(`Went back to save (${rep.report.restored_files} file(s); previous save backed up safely).`);
             await loadHistory(g);
-          } catch (err) { showToast(`Restore failed: ${err.message}`); }
+          } catch (err) { showToast(`Could not go back to save: ${err.message}`); }
         });
-        const pb = document.createElement("button"); pb.type = "button"; pb.className = "btn-glass-sm"; pb.style.padding = "5px 11px";
+        const pb = document.createElement("button"); pb.type = "button"; pb.className = "btn-glass-sm btn-compact";
         pb.textContent = s.pinned ? "Unpin" : "Pin";
         pb.addEventListener("click", async () => { await ipc("pin", { gameId: g.gameId, snapshotId: s.id, pinned: !s.pinned }); await loadHistory(g); });
         actions.append(rb, pb); card.appendChild(actions); host.appendChild(card);
@@ -1505,13 +1624,18 @@
   async function takeSnapshot(g) {
     try {
       const res = await ipc("snapshot", { gameId: g.gameId, gameName: g.gameName, sourceKind: g.sourceKind, path: g.path });
-      showToast(res.created ? `Snapshot saved for ${g.gameName}.` : `${g.gameName} unchanged since latest checkpoint.`);
+      const warn = res.snapshot && snapshotHealthWarning(res.snapshot);
+      if (warn) {
+        showToast(`${g.gameName}: ${formatBackupWarningForPlayer(warn, res.snapshot)}`);
+      } else {
+        showToast(res.created ? `Backed up ${g.gameName}.` : `${g.gameName} has not changed since the last backup.`);
+      }
       await scan(false);
       if (selectedGame && selectedGame.gameId === g.gameId) {
         const fresh = allGames.find((x) => x.gameId === g.gameId) || g;
         await openDrawer(fresh);
       }
-    } catch (err) { showToast(`Snapshot failed: ${err.message}`); }
+    } catch (err) { showToast(`Backup failed: ${err.message}`); }
   }
 
   async function triggerArtworkFetch(force = false) {
@@ -1867,12 +1991,16 @@
   });
 
   document.getElementById("btn-snapshot-all").addEventListener("click", async () => {
-    const list = filteredGames().filter((g) => g.hasSave !== false); let created = 0;
+    const list = filteredGames().filter((g) => g.hasSave !== false);
+    let created = 0;
+    let flagged = 0;
     for (const g of list) {
       const res = await ipc("snapshot", { gameId: g.gameId, gameName: g.gameName, sourceKind: g.sourceKind, path: g.path });
       if (res.created) created++;
+      if (res.snapshot && snapshotHealthWarning(res.snapshot)) flagged++;
     }
-    showToast(`Snapshotted ${list.length} title(s); ${created} new checkpoint(s).`);
+    const warnSuffix = flagged > 0 ? ` (${flagged} need a check — empty or smaller than usual)` : "";
+    showToast(`Checked ${list.length} game(s); ${created} new backup(s) saved${warnSuffix}.`);
     await scan(false);
   });
 
