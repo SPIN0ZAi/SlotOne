@@ -8,8 +8,8 @@ use std::thread;
 use serde_json::{Value, json};
 use slotone_core::discovery::list_save_files;
 use slotone_core::{
-    CustomGamesFile, InstalledGame, LaunchTarget, Vault, apply_save_install, create_snapshot,
-    discover_installed_games, export_rescue_pack, format_bytes, format_unix_utc,
+    CustomGamesFile, InstalledGame, LaunchTarget, SnapshotMeta, Vault, apply_save_install,
+    create_snapshot, discover_installed_games, export_rescue_pack, format_bytes, format_unix_utc,
     inspect_rescue_pack, inspect_save_install, launch_game_target, link_save_to_game,
     make_custom_game, normalize_match_key, restore_rescue_pack, restore_snapshot, scan_all,
     sync_vaults_cancellable,
@@ -437,19 +437,15 @@ fn handle_ipc_parsed(msg: &Value, ctx: &UiContext, cancel: &AtomicBool) -> Value
                 let display_name = resolved_title.unwrap_or_else(|| it.game_name.clone());
 
                 let snaps = ctx.vault.list_snapshots(&it.game_id).unwrap_or_default();
+                let backup_health = summarize_backups(&snaps);
                 if let Some(latest) = snaps.first() {
-                    recent_snaps.push(json!({
-                        "gameId": it.game_id,
-                        "gameName": display_name,
-                        "sourceKind": it.source_kind,
-                        "sourceApp": it.source_app,
-                        "snapshotId": latest.id,
-                        "createdUtc": latest.created_utc,
-                        "totalFormatted": format_bytes(latest.total_bytes),
-                        "fileCount": latest.file_count,
-                        "pinned": latest.pinned,
-                        "note": latest.note,
-                    }));
+                    recent_snaps.push(build_recent_snapshot_json(
+                        &it.game_id,
+                        &display_name,
+                        &it.source_kind,
+                        &it.source_app,
+                        latest,
+                    ));
                 }
 
                 // Separate raw PS2 Memory Card images from the individual Games grid
@@ -465,7 +461,10 @@ fn handle_ipc_parsed(msg: &Value, ctx: &UiContext, cancel: &AtomicBool) -> Value
                         "totalFormatted": format_bytes(it.total_bytes),
                         "lastModifiedUnix": it.last_modified_unix,
                         "lastModifiedUtc": it.last_modified_unix.map(format_unix_utc),
-                        "snapshotCount": snaps.len(),
+                        "snapshotCount": backup_health.snapshot_count,
+                        "healthySnapshotCount": backup_health.healthy_snapshot_count,
+                        "unhealthySnapshotCount": backup_health.unhealthy_snapshot_count,
+                        "latestHealthWarning": backup_health.latest_health_warning,
                     }));
                     continue;
                 }
@@ -503,7 +502,10 @@ fn handle_ipc_parsed(msg: &Value, ctx: &UiContext, cancel: &AtomicBool) -> Value
                     "totalFormatted": format_bytes(it.total_bytes),
                     "lastModifiedUnix": it.last_modified_unix,
                     "lastModifiedUtc": it.last_modified_unix.map(format_unix_utc),
-                    "snapshotCount": snaps.len(),
+                    "snapshotCount": backup_health.snapshot_count,
+                    "healthySnapshotCount": backup_health.healthy_snapshot_count,
+                    "unhealthySnapshotCount": backup_health.unhealthy_snapshot_count,
+                    "latestHealthWarning": backup_health.latest_health_warning,
                 });
 
                 // Merge duplicate PC save folders (e.g. Cyberpunk 2077 in Steam + Saved Games + Documents)
@@ -532,12 +534,11 @@ fn handle_ipc_parsed(msg: &Value, ctx: &UiContext, cancel: &AtomicBool) -> Value
                     let existing = &mut enriched[idx];
                     let prev_files = existing["fileCount"].as_u64().unwrap_or(0);
                     let prev_bytes = existing["totalBytes"].as_u64().unwrap_or(0);
-                    let prev_snaps = existing["snapshotCount"].as_u64().unwrap_or(0);
                     let new_bytes = prev_bytes + it.total_bytes;
                     existing["fileCount"] = json!(prev_files + it.file_count as u64);
                     existing["totalBytes"] = json!(new_bytes);
                     existing["totalFormatted"] = json!(format_bytes(new_bytes));
-                    existing["snapshotCount"] = json!(prev_snaps + snaps.len() as u64);
+                    merge_backup_health_into_game(existing, &backup_health);
                     if let Some(mt) = it.last_modified_unix
                         && mt > existing["lastModifiedUnix"].as_u64().unwrap_or(0)
                     {
@@ -614,8 +615,11 @@ fn handle_ipc_parsed(msg: &Value, ctx: &UiContext, cancel: &AtomicBool) -> Value
                     "canPlay": launch_target.is_some(),
                     "launchLabel": launch_label,
                     "launchPath": launch_path_str,
-                    "snapshotCount": snaps.len(),
-                    "latestSnapshotUtc": snaps.first().map(|s| s.created_utc.clone()),
+                    "snapshotCount": backup_health.snapshot_count,
+                    "healthySnapshotCount": backup_health.healthy_snapshot_count,
+                    "unhealthySnapshotCount": backup_health.unhealthy_snapshot_count,
+                    "latestSnapshotUtc": backup_health.latest_snapshot_utc,
+                    "latestHealthWarning": backup_health.latest_health_warning,
                     "note": it.note,
                     "hasSave": true,
                     "favorite": fav,
@@ -720,7 +724,10 @@ fn handle_ipc_parsed(msg: &Value, ctx: &UiContext, cancel: &AtomicBool) -> Value
                     "launchLabel": launch_label,
                     "launchPath": launch_path_str,
                     "snapshotCount": 0,
+                    "healthySnapshotCount": 0,
+                    "unhealthySnapshotCount": 0,
                     "latestSnapshotUtc": null,
+                    "latestHealthWarning": null,
                     "note": "Installed game (no save folder linked yet)",
                     "hasSave": false,
                     "favorite": fav,
@@ -1846,9 +1853,199 @@ fn open_in_file_manager(dir: &Path) -> Result<(), String> {
     status.map(|_| ()).map_err(|e| e.to_string())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BackupHealthSummary {
+    pub snapshot_count: usize,
+    pub healthy_snapshot_count: usize,
+    pub unhealthy_snapshot_count: usize,
+    pub latest_snapshot_utc: Option<String>,
+    pub latest_health_warning: Option<String>,
+}
+
+pub(crate) fn summarize_backups(snaps: &[SnapshotMeta]) -> BackupHealthSummary {
+    BackupHealthSummary {
+        snapshot_count: snaps.len(),
+        healthy_snapshot_count: snaps.iter().filter(|s| s.is_healthy()).count(),
+        unhealthy_snapshot_count: snaps.iter().filter(|s| !s.is_healthy()).count(),
+        latest_snapshot_utc: snaps.first().map(|s| s.created_utc.clone()),
+        latest_health_warning: snaps
+            .first()
+            .and_then(|s| s.effective_health_warning().map(str::to_string)),
+    }
+}
+
+pub(crate) fn merge_backup_health_into_game(existing: &mut Value, incoming: &BackupHealthSummary) {
+    let prev_snaps = existing["snapshotCount"].as_u64().unwrap_or(0);
+    let prev_healthy = existing["healthySnapshotCount"].as_u64().unwrap_or(0);
+    let prev_unhealthy = existing["unhealthySnapshotCount"].as_u64().unwrap_or(0);
+    existing["snapshotCount"] = json!(prev_snaps + incoming.snapshot_count as u64);
+    existing["healthySnapshotCount"] = json!(prev_healthy + incoming.healthy_snapshot_count as u64);
+    existing["unhealthySnapshotCount"] =
+        json!(prev_unhealthy + incoming.unhealthy_snapshot_count as u64);
+
+    let incoming_newer = incoming
+        .latest_snapshot_utc
+        .as_deref()
+        .is_some_and(|inc| inc > existing["latestSnapshotUtc"].as_str().unwrap_or(""));
+    if incoming_newer {
+        existing["latestSnapshotUtc"] = json!(incoming.latest_snapshot_utc);
+    }
+    // Preserve any active latest-backup health warning across merged PC save roots so a broken
+    // root (e.g. Saved Games) is never masked by a healthy sibling root (e.g. Steam).
+    if let Some(ref warn) = incoming.latest_health_warning
+        && (existing["latestHealthWarning"].is_null() || incoming_newer)
+    {
+        existing["latestHealthWarning"] = json!(warn);
+    }
+}
+
+fn build_recent_snapshot_json(
+    game_id: &str,
+    game_name: &str,
+    source_kind: &str,
+    source_app: &str,
+    latest: &SnapshotMeta,
+) -> Value {
+    json!({
+        "gameId": game_id,
+        "gameName": game_name,
+        "sourceKind": source_kind,
+        "sourceApp": source_app,
+        "snapshotId": latest.id,
+        "createdUtc": latest.created_utc,
+        "totalFormatted": format_bytes(latest.total_bytes),
+        "fileCount": latest.file_count,
+        "pinned": latest.pinned,
+        "note": latest.note,
+        "isHealthy": latest.is_healthy(),
+        "healthWarning": latest.effective_health_warning(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{APP_JS, INDEX_HTML, is_blocking_worker_action};
+    use super::{
+        APP_JS, INDEX_HTML, STYLES_CSS, build_recent_snapshot_json, is_blocking_worker_action,
+        merge_backup_health_into_game, summarize_backups,
+    };
+    use serde_json::json;
+    use slotone_core::{SnapshotMeta, Vault, create_snapshot};
+    use std::fs;
+    use tempfile::tempdir;
+
+    #[test]
+    fn ui_exposes_and_renders_backup_health_warnings() {
+        let tmp = tempdir().unwrap();
+        let vault = Vault::open(tmp.path().join("vault")).unwrap();
+        let save_dir = tmp.path().join("saves");
+        fs::create_dir_all(&save_dir).unwrap();
+        fs::write(save_dir.join("slot0.sav"), vec![0x42; 4096]).unwrap();
+
+        let (healthy, _) =
+            create_snapshot(&vault, "rpg", "RPG", "steam", &save_dir, None, true).unwrap();
+        let healthy_recent = build_recent_snapshot_json("rpg", "RPG", "steam", "Steam", &healthy);
+        assert_eq!(healthy_recent["isHealthy"].as_bool(), Some(true));
+        assert!(healthy_recent["healthWarning"].is_null());
+
+        // Shrink save to <10% of healthy backup -> scan payload must expose healthWarning!
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        fs::write(save_dir.join("slot0.sav"), vec![0x42; 64]).unwrap();
+        let (shrunken, _) =
+            create_snapshot(&vault, "rpg", "RPG", "steam", &save_dir, None, true).unwrap();
+        let flagged_recent = build_recent_snapshot_json("rpg", "RPG", "steam", "Steam", &shrunken);
+        assert_eq!(flagged_recent["isHealthy"].as_bool(), Some(false));
+        assert!(
+            flagged_recent["healthWarning"]
+                .as_str()
+                .is_some_and(|w| w.contains("shrank sharply")),
+            "recent snapshot JSON omitted healthWarning: {flagged_recent}"
+        );
+
+        let snaps = vault.list_snapshots("rpg").unwrap();
+        let summary = summarize_backups(&snaps);
+        assert_eq!(summary.snapshot_count, 2);
+        assert_eq!(summary.healthy_snapshot_count, 1);
+        assert_eq!(summary.unhealthy_snapshot_count, 1);
+        assert!(
+            summary
+                .latest_health_warning
+                .as_deref()
+                .is_some_and(|w| w.contains("shrank sharply"))
+        );
+
+        // Merged multi-root PC games must never hide a flagged sibling root behind a healthy one
+        let mut merged_card = json!({
+            "snapshotCount": 1,
+            "healthySnapshotCount": 1,
+            "unhealthySnapshotCount": 0,
+            "latestSnapshotUtc": "2099-01-01T00:00:00Z",
+            "latestHealthWarning": null,
+        });
+        merge_backup_health_into_game(&mut merged_card, &summary);
+        assert_eq!(merged_card["snapshotCount"].as_u64(), Some(3));
+        assert_eq!(merged_card["healthySnapshotCount"].as_u64(), Some(2));
+        assert_eq!(merged_card["unhealthySnapshotCount"].as_u64(), Some(1));
+        assert!(merged_card["latestHealthWarning"].is_string());
+
+        // Legacy v1 empty manifest (health_warning = None, file_count = 0) must still warn!
+        let mut legacy_empty: SnapshotMeta = healthy;
+        legacy_empty.file_count = 0;
+        legacy_empty.total_bytes = 0;
+        legacy_empty.files.clear();
+        legacy_empty.health_warning = None;
+        let legacy_recent =
+            build_recent_snapshot_json("rpg", "RPG", "steam", "Steam", &legacy_empty);
+        assert_eq!(legacy_recent["isHealthy"].as_bool(), Some(false));
+        assert!(
+            legacy_recent["healthWarning"]
+                .as_str()
+                .is_some_and(|w| !w.is_empty()),
+            "legacy empty snapshot JSON omitted fallback healthWarning: {legacy_recent}"
+        );
+
+        // Frontend UI must surface warnings, player wording, and design-token-only warning styles
+        assert!(
+            INDEX_HTML.contains("id=\"drawer-health-banner\""),
+            "index.html missing drawer-health-banner"
+        );
+        for needle in [
+            "drawer-health-banner",
+            "snap-warning",
+            "chip-warn",
+            "latestHealthWarning",
+            "Go back to this save",
+        ] {
+            assert!(
+                APP_JS.contains(needle),
+                "app.js missing backup health UI wiring: {needle}"
+            );
+        }
+        for token in [
+            "--warn-bg:",
+            "--warn-border:",
+            "--warn-ink:",
+            "--warn-chip-bg:",
+            "--warn-chip-ink:",
+        ] {
+            assert!(
+                STYLES_CSS.matches(token).count() >= 2,
+                "styles.css must define {token} in both dark and light themes"
+            );
+        }
+        // Verify new warning CSS blocks contain zero one-off hex/rgba colors or px/ms/s literals
+        let (_, warn_section) = STYLES_CSS
+            .split_once("/* ── Backup Health Warnings")
+            .expect("missing Backup Health Warnings token section");
+        let has_numeric_unit = warn_section.split_whitespace().any(|tok| {
+            let t = tok.trim_end_matches([';', ',']);
+            t.bytes().next().is_some_and(|b| b.is_ascii_digit())
+                && (t.ends_with("px") || t.ends_with("ms") || t.ends_with('s'))
+        });
+        assert!(
+            !warn_section.contains('#') && !warn_section.contains("rgba(") && !has_numeric_unit,
+            "Backup Health Warnings CSS must use design tokens exclusively"
+        );
+    }
 
     #[test]
     fn ui_static_xss_and_csp_invariants() {

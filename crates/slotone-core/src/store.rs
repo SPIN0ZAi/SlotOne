@@ -73,6 +73,21 @@ impl SnapshotMeta {
     pub fn is_healthy(&self) -> bool {
         self.file_count > 0 && self.total_bytes > 0 && self.health_warning.is_none()
     }
+
+    /// Returns the explicit `health_warning` when present, or a fallback warning message for
+    /// legacy v1 empty or zero-byte manifests so CLI and GUI always agree on unhealthy saves.
+    pub fn effective_health_warning(&self) -> Option<&str> {
+        if let Some(ref warning) = self.health_warning {
+            return Some(warning.as_str());
+        }
+        if self.file_count == 0 {
+            return Some("Empty save folder (0 files) — cannot replace last healthy backup");
+        }
+        if self.total_bytes == 0 {
+            return Some("Save files total 0 bytes — cannot replace last healthy backup");
+        }
+        None
+    }
 }
 
 impl SnapshotMeta {
