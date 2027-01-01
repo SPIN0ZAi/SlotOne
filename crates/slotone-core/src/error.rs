@@ -12,6 +12,13 @@ pub enum SlotOneError {
         source: std::io::Error,
     },
 
+    #[error("Close the game first — save file or folder '{path}' is currently in use ({source})")]
+    SaveInUse {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
     #[error("JSON error: {0}")]
     Json(#[from] serde_json::Error),
 
@@ -46,5 +53,27 @@ pub fn io_err(path: impl Into<PathBuf>, source: std::io::Error) -> SlotOneError 
     SlotOneError::Io {
         path: path.into(),
         source,
+    }
+}
+
+/// Maps file-in-use / sharing-violation I/O errors during save restore to `SaveInUse`.
+pub fn restore_io_err(path: impl Into<PathBuf>, source: std::io::Error) -> SlotOneError {
+    let locked = source.kind() == std::io::ErrorKind::PermissionDenied || {
+        #[cfg(windows)]
+        {
+            matches!(source.raw_os_error(), Some(5 | 32 | 33))
+        }
+        #[cfg(not(windows))]
+        {
+            matches!(source.raw_os_error(), Some(16 | 26))
+        }
+    };
+    if locked {
+        SlotOneError::SaveInUse {
+            path: path.into(),
+            source,
+        }
+    } else {
+        io_err(path, source)
     }
 }

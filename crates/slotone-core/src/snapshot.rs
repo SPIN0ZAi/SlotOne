@@ -311,7 +311,14 @@ pub fn restore_snapshot_with_vars(
 
     // Single regular file destination (already atomic via read_blob_to_file temp+sync+rename)
     if fs::metadata(&swap_target).is_ok_and(|m| m.is_file()) && snap.files.len() == 1 {
-        vault.read_blob_to_file(&snap.files[0].sha256, &swap_target)?;
+        vault
+            .read_blob_to_file(&snap.files[0].sha256, &swap_target)
+            .map_err(|e| match e {
+                crate::error::SlotOneError::Io { path, source } => {
+                    crate::error::restore_io_err(path, source)
+                }
+                other => other,
+            })?;
         return Ok(RestoreReport {
             restored_files: 1,
             safety_snapshot_id,
@@ -348,19 +355,19 @@ pub fn restore_snapshot_with_vars(
         let rollback_dir = unique_temp_path(&swap_target, "slotone.restore.old");
         if let Err(e) = fs::rename(&swap_target, &rollback_dir) {
             let _ = fs::remove_dir_all(&stage_dir);
-            return Err(io_err(&swap_target, e));
+            return Err(crate::error::restore_io_err(&swap_target, e));
         }
         if let Err(e) = fs::rename(&stage_dir, &swap_target) {
             let _ = fs::rename(&rollback_dir, &swap_target);
             let _ = fs::remove_dir_all(&stage_dir);
-            return Err(io_err(&swap_target, e));
+            return Err(crate::error::restore_io_err(&swap_target, e));
         }
         sync_dir_best_effort(&swap_target);
         let _ = fs::remove_dir_all(&rollback_dir);
     } else {
         if let Err(e) = fs::rename(&stage_dir, &swap_target) {
             let _ = fs::remove_dir_all(&stage_dir);
-            return Err(io_err(&swap_target, e));
+            return Err(crate::error::restore_io_err(&swap_target, e));
         }
         sync_dir_best_effort(&swap_target);
     }

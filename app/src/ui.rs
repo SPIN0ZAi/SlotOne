@@ -926,6 +926,9 @@ fn handle_ipc_parsed(msg: &Value, ctx: &UiContext, cancel: &AtomicBool) -> Value
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
+            if let Ok(m) = ctx.active_sessions.lock() {
+                ensure_session_inactive(&m, &gid)?;
+            }
             let sid = msg.get("snapshotId").and_then(|v| v.as_str());
             let confirm_flagged = msg
                 .get("confirmFlagged")
@@ -1323,6 +1326,9 @@ fn handle_ipc_parsed(msg: &Value, ctx: &UiContext, cancel: &AtomicBool) -> Value
                 return Err("Cancelled by user.".into());
             }
             let gid = msg.get("gameId").and_then(|v| v.as_str()).unwrap_or("");
+            if let Ok(m) = ctx.active_sessions.lock() {
+                ensure_session_inactive(&m, gid)?;
+            }
             let sid = msg.get("snapshotId").and_then(|v| v.as_str());
             let confirm_flagged = msg
                 .get("confirmFlagged")
@@ -1929,6 +1935,16 @@ pub(crate) fn merge_backup_health_into_game(existing: &mut Value, incoming: &Bac
     }
 }
 
+pub(crate) fn ensure_session_inactive(
+    active_sessions: &HashMap<String, u64>,
+    game_id: &str,
+) -> Result<(), String> {
+    if active_sessions.contains_key(game_id) {
+        return Err("Close the game first — this game is currently running.".to_string());
+    }
+    Ok(())
+}
+
 pub(crate) fn resolve_restore_target(
     vault: &Vault,
     game_id: &str,
@@ -1985,8 +2001,9 @@ fn build_recent_snapshot_json(
 #[cfg(test)]
 mod tests {
     use super::{
-        APP_JS, INDEX_HTML, STYLES_CSS, build_recent_snapshot_json, is_blocking_worker_action,
-        merge_backup_health_into_game, resolve_restore_target, summarize_backups,
+        APP_JS, INDEX_HTML, STYLES_CSS, build_recent_snapshot_json, ensure_session_inactive,
+        is_blocking_worker_action, merge_backup_health_into_game, resolve_restore_target,
+        summarize_backups,
     };
     use serde_json::json;
     use slotone_core::{SnapshotMeta, Vault, create_snapshot};
@@ -2200,5 +2217,18 @@ mod tests {
         ] {
             assert!(APP_JS.contains(needle), "app.js missing {needle}");
         }
+    }
+
+    #[test]
+    fn restore_rejects_when_game_session_is_active() {
+        let mut active = std::collections::HashMap::new();
+        active.insert("steam-367520".to_string(), 1_798_742_400u64);
+        let err = ensure_session_inactive(&active, "steam-367520")
+            .expect_err("restore must refuse while game session is active");
+        assert!(
+            err.contains("Close the game first"),
+            "active-session error must say 'Close the game first', got: {err}"
+        );
+        assert!(ensure_session_inactive(&active, "other-game").is_ok());
     }
 }
