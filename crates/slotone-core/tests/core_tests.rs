@@ -1781,3 +1781,76 @@ fn sync_skips_tampered_game_and_continues_healthy_games() {
     assert!(!local.snapshots_dir().join("bad-game").exists());
     assert!(!tmp.path().join("escaped_game/pwned.json").exists());
 }
+
+/// Phase 3 Item 3 + Gate: Windows OneDrive Documents redirection & unsafe root guard
+/// (never accepting drive, home, or system directories).
+#[test]
+fn onedrive_documents_redirection_and_unsafe_root_guard() {
+    use slotone_core::discovery::{
+        is_unsafe_save_root, resolve_windows_documents_from, scan_all_with_vars,
+    };
+    use std::collections::HashMap;
+    use std::path::Path;
+
+    let tmp = tempdir().unwrap();
+    let home = tmp.path().join("Users/Alice");
+    let onedrive = home.join("OneDrive");
+    let onedrive_docs = onedrive.join("Documents");
+    let real_save = onedrive_docs.join("My Games/Hades");
+    fs::create_dir_all(&real_save).unwrap();
+    fs::write(real_save.join("Profile1.sav"), b"hades-save").unwrap();
+
+    // 1. Registry User Shell Folders `Personal` pointing to %USERPROFILE%\OneDrive\Documents
+    let resolved = resolve_windows_documents_from(
+        &home,
+        Some("%USERPROFILE%\\OneDrive\\Documents"),
+        Some(onedrive.to_str().unwrap()),
+    );
+    assert_eq!(resolved, onedrive_docs);
+
+    // 2. Fallback to %OneDrive%\Documents when default {home}\Documents is absent
+    let resolved_fallback =
+        resolve_windows_documents_from(&home, None, Some(onedrive.to_str().unwrap()));
+    assert_eq!(resolved_fallback, onedrive_docs);
+
+    // 3. Unsafe root guard rejects drive, home, AppData, Documents, Saved Games & system dirs
+    let mut vars = HashMap::new();
+    vars.insert("home".into(), home.display().to_string());
+    vars.insert("winDocuments".into(), onedrive_docs.display().to_string());
+    vars.insert(
+        "winSavedGames".into(),
+        home.join("Saved Games").display().to_string(),
+    );
+    vars.insert(
+        "winAppData".into(),
+        home.join("AppData/Roaming").display().to_string(),
+    );
+    vars.insert(
+        "winLocalAppData".into(),
+        home.join("AppData/Local").display().to_string(),
+    );
+    vars.insert(
+        "winLocalLow".into(),
+        home.join("AppData/LocalLow").display().to_string(),
+    );
+    vars.insert("winProgramData".into(), "C:\\ProgramData".into());
+
+    assert!(is_unsafe_save_root(Path::new("C:\\"), &vars));
+    assert!(is_unsafe_save_root(Path::new("/"), &vars));
+    assert!(is_unsafe_save_root(&home, &vars));
+    assert!(is_unsafe_save_root(&onedrive_docs, &vars));
+    assert!(is_unsafe_save_root(&home.join("AppData"), &vars));
+    assert!(is_unsafe_save_root(&home.join("AppData/LocalLow"), &vars));
+    assert!(is_unsafe_save_root(Path::new("C:\\Windows"), &vars));
+    assert!(is_unsafe_save_root(Path::new("C:\\Program Files"), &vars));
+    assert!(!is_unsafe_save_root(&real_save, &vars));
+
+    // 4. `scan_all_with_vars` discovers the OneDrive-redirected My Games\Hades save
+    let custom = CustomGamesFile::default();
+    let found = scan_all_with_vars(&custom, &[], None, false, &vars);
+    assert!(
+        found.iter().any(|g| g.game_name == "Hades"),
+        "expected Hades inside OneDrive\\Documents\\My Games, got: {:?}",
+        found.iter().map(|g| &g.game_name).collect::<Vec<_>>()
+    );
+}
