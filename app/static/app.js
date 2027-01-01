@@ -17,6 +17,7 @@
     snapshotHealthWarning,
     formatBackupWarningForPlayer,
     shortWarningChipLabel,
+    renderMemoryBlocks,
   } = window.SlotOne;
 
   let allGames = [];
@@ -752,8 +753,37 @@
     });
   }
 
+  function renderSafetySummary() {
+    const dot = document.getElementById("safety-dot");
+    const headline = document.getElementById("safety-headline");
+    const sub = document.getElementById("safety-sub");
+    const btn = document.getElementById("btn-safety-action");
+    if (!dot || !headline || !sub || !btn) return;
+    const needsAttention = allGames.filter((g) => Boolean(g.latestHealthWarning));
+    const backed = allGames.filter((g) => (g.snapshotCount || 0) > 0);
+    if (needsAttention.length > 0) {
+      dot.className = "safety-dot warn";
+      headline.textContent = `${needsAttention.length} ${needsAttention.length === 1 ? "game needs" : "games need"} you`;
+      sub.textContent = `${backed.length} backed up · Your last healthy saves are still safe`;
+      btn.textContent = "Fix now";
+      btn.classList.remove("hidden");
+      btn.onclick = () => openDrawer(needsAttention[0]);
+    } else if (backed.length > 0) {
+      dot.className = "safety-dot ok";
+      headline.textContent = `All ${backed.length} ${backed.length === 1 ? "game" : "games"} protected`;
+      sub.textContent = `${allGames.length} total in library · Every latest backup passed health checks`;
+      btn.classList.add("hidden");
+    } else {
+      dot.className = "safety-dot ok";
+      headline.textContent = `${allGames.length} ${allGames.length === 1 ? "game" : "games"} ready for backup #1`;
+      sub.textContent = "Click Snapshot Now on any game to protect your saves";
+      btn.classList.add("hidden");
+    }
+  }
+
   function renderHome() {
     if (!allGames.length) return;
+    renderSafetySummary();
     renderHeroOnly();
     const pool = featuredPool();
 
@@ -1057,7 +1087,13 @@
         const t = document.createElement("div"); t.className = "card-title patch-title"; t.textContent = g.gameName;
         const m = document.createElement("div"); m.className = "card-meta";
         m.append(el("span", null, g.totalFormatted), el("span", null, relativeTime(g.lastModifiedUnix)));
-        info.append(t, m); card.appendChild(info);
+        info.append(t, m);
+        if (Array.isArray(g.recentBlocks) && g.recentBlocks.length) {
+          const blocksHost = el("div", "mc-blocks");
+          renderMemoryBlocks(blocksHost, g.recentBlocks);
+          info.appendChild(blocksHost);
+        }
+        card.appendChild(info);
         card.addEventListener("click", () => openDrawer(g));
         card.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openDrawer(g); } });
         host.appendChild(card);

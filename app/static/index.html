@@ -96,6 +96,16 @@
 
       <!-- HOME BENTO VIEW -->
       <main id="view-home-panel" class="view-pane">
+        <section id="safety-summary" class="safety-summary" aria-label="Save safety overview">
+          <div class="safety-status">
+            <span id="safety-dot" class="safety-dot ok" aria-hidden="true"></span>
+            <div>
+              <h2 id="safety-headline" class="safety-headline">Checking save health…</h2>
+              <p id="safety-sub" class="safety-sub">Scanning your PC and vault checkpoints</p>
+            </div>
+          </div>
+          <button id="btn-safety-action" class="btn-coral hidden" type="button">Fix now</button>
+        </section>
         <div class="bento-top">
           <!-- Auto-Sliding Featured Hero Card -->
           <section class="hero-card" id="hero-card" aria-label="Featured game saves">

@@ -21,6 +21,7 @@ const jsParts = [
   "app/static/modules/ipc.js",
   "app/static/modules/format.js",
   "app/static/modules/health.js",
+  "app/static/modules/blocks.js",
   "app/static/app.js",
 ].map((rel) => fs.readFileSync(path.join(repoRoot, rel), "utf8"));
 
@@ -59,6 +60,10 @@ const mockBootstrap = `
       lastPlayedUnix: 1798742000,
       activeSinceUnix: null,
       franchiseKey: "hollowknight",
+      recentBlocks: [
+        { id: "1798742400-9f1a2b3c", totalBytes: 96, isHealthy: false, pinned: false },
+        { id: "1798656000-4a7d1ed4", totalBytes: 12288, isHealthy: true, pinned: true }
+      ],
       saveRoots: []
     },
     {
@@ -93,6 +98,11 @@ const mockBootstrap = `
       lastPlayedUnix: 1798655000,
       activeSinceUnix: null,
       franchiseKey: "balatro",
+      recentBlocks: [
+        { id: "1798656000-balatro4", totalBytes: 65740, isHealthy: true, pinned: true },
+        { id: "1798655000-balatro3", totalBytes: 51200, isHealthy: true, pinned: false },
+        { id: "1798654000-balatro2", totalBytes: 40960, isHealthy: true, pinned: false }
+      ],
       saveRoots: []
     }
   ];
