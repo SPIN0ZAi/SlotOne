@@ -45,6 +45,7 @@ const IPC_JS: &str = include_str!("../static/modules/ipc.js");
 const FORMAT_JS: &str = include_str!("../static/modules/format.js");
 const HEALTH_JS: &str = include_str!("../static/modules/health.js");
 const BLOCKS_JS: &str = include_str!("../static/modules/blocks.js");
+const I18N_JS: &str = include_str!("../static/modules/i18n.js");
 const APP_JS: &str = include_str!("../static/app.js");
 const FONT_DISPLAY_700: &[u8] = include_bytes!("../static/fonts/bricolage-grotesque-700.woff2");
 const FONT_SANS_400: &[u8] = include_bytes!("../static/fonts/atkinson-hyperlegible-next-400.woff2");
@@ -92,7 +93,7 @@ pub(crate) fn assemble_frontend_html() -> String {
         TOKENS_CSS,
         STYLES_CSS
     );
-    let js = format!("{IPC_JS}\n{FORMAT_JS}\n{HEALTH_JS}\n{BLOCKS_JS}\n{APP_JS}");
+    let js = format!("{IPC_JS}\n{FORMAT_JS}\n{HEALTH_JS}\n{BLOCKS_JS}\n{I18N_JS}\n{APP_JS}");
     INDEX_HTML
         .replace("/*__SLOTONE_CSS__*/", &css)
         .replace("/*__SLOTONE_JS__*/", &js)
@@ -2513,8 +2514,8 @@ fn build_recent_snapshot_json(
 #[cfg(test)]
 mod tests {
     use super::{
-        APP_JS, BLOCKS_JS, FORMAT_JS, HEALTH_JS, INDEX_HTML, IPC_JS, STYLES_CSS, TOKENS_CSS,
-        assemble_frontend_html, build_recent_snapshot_json, ensure_session_inactive,
+        APP_JS, BLOCKS_JS, FORMAT_JS, HEALTH_JS, I18N_JS, INDEX_HTML, IPC_JS, STYLES_CSS,
+        TOKENS_CSS, assemble_frontend_html, build_recent_snapshot_json, ensure_session_inactive,
         is_blocking_worker_action, merge_backup_health_into_game, resolve_restore_target,
         summarize_backups,
     };
@@ -2644,6 +2645,7 @@ mod tests {
             ("format.js", FORMAT_JS),
             ("health.js", HEALTH_JS),
             ("blocks.js", BLOCKS_JS),
+            ("i18n.js", I18N_JS),
             ("app.js", APP_JS),
         ] {
             assert!(
@@ -2801,5 +2803,17 @@ mod tests {
         assert!(APP_JS.contains("compare_conflict"));
         assert!(is_blocking_worker_action("rescue_test_restore"));
         assert!(is_blocking_worker_action("compare_conflict"));
+    }
+
+    #[test]
+    fn share_card_and_multilang_i18n_wired() {
+        assert!(INDEX_HTML.contains("id=\"btn-drawer-share-card\""));
+        assert!(INDEX_HTML.contains("id=\"share-card-dialog\""));
+        assert!(INDEX_HTML.contains("id=\"lang-select\""));
+        for code in ["es:", "fr:", "ar:"] {
+            assert!(I18N_JS.contains(code), "i18n.js missing {code}");
+        }
+        assert!(I18N_JS.contains("\"rtl\""));
+        assert!(APP_JS.contains("applyLanguage"));
     }
 }
