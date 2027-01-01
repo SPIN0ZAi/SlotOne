@@ -1433,6 +1433,220 @@ pub fn known_emulator_candidates(
     list
 }
 
+/// Scan GOG, EA, Battle.net, Xbox App (WGS), and Steam emulator save directories.
+pub fn discover_store_and_emu_saves(vars: &HashMap<String, String>) -> Vec<DiscoveredSave> {
+    let mut out = Vec::new();
+    let push_dir = |kind: &str,
+                    app: &str,
+                    id_prefix: &str,
+                    name: String,
+                    ext_id: Option<String>,
+                    path: PathBuf,
+                    out_vec: &mut Vec<DiscoveredSave>| {
+        if is_unsafe_save_root(&path, vars) || !path.is_dir() {
+            return;
+        }
+        let (count, bytes, mtime) = quick_dir_stats(&path);
+        if count == 0 {
+            return;
+        }
+        out_vec.push(DiscoveredSave {
+            game_id: format!("{id_prefix}-{}", slugify_id(&name)),
+            game_name: name,
+            source_kind: kind.to_string(),
+            source_app: app.to_string(),
+            external_id: ext_id,
+            path,
+            exists: true,
+            file_count: count,
+            total_bytes: bytes,
+            last_modified_unix: mtime,
+            playtime: None,
+            cover_url: None,
+            cover_local_path: None,
+            note: None,
+        });
+    };
+
+    let scan_children = |root: PathBuf,
+                         kind: &str,
+                         app: &str,
+                         id_prefix: &str,
+                         out_vec: &mut Vec<DiscoveredSave>| {
+        let Ok(rd) = fs::read_dir(&root) else {
+            return;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if !p.is_dir() {
+                continue;
+            }
+            let raw = entry.file_name().to_string_lossy().to_string();
+            if raw.starts_with('.') {
+                continue;
+            }
+            let (count, bytes, mtime) = quick_dir_stats(&p);
+            if count == 0 {
+                continue;
+            }
+            let is_digits = raw.chars().all(|c| c.is_ascii_digit());
+            let ext_id = if is_digits { Some(raw.clone()) } else { None };
+            let name = if is_digits {
+                format!("{app} App {raw}")
+            } else {
+                humanize_game_title(&raw)
+            };
+            out_vec.push(DiscoveredSave {
+                game_id: format!("{id_prefix}-{}", slugify_id(&raw)),
+                game_name: name,
+                source_kind: kind.to_string(),
+                source_app: app.to_string(),
+                external_id: ext_id,
+                path: p,
+                exists: true,
+                file_count: count,
+                total_bytes: bytes,
+                last_modified_unix: mtime,
+                playtime: None,
+                cover_url: None,
+                cover_local_path: None,
+                note: None,
+            });
+        }
+    };
+
+    if let Some(local) = vars.get("winLocalAppData") {
+        scan_children(
+            Path::new(local).join("GOG.com/Galaxy/Storage"),
+            "gog",
+            "GOG Galaxy",
+            "gog",
+            &mut out,
+        );
+
+        // Xbox / Microsoft Store WGS saves: Packages/<PkgFamily>/SystemAppData/wgs
+        let pkgs = Path::new(local).join("Packages");
+        if let Ok(rd) = fs::read_dir(&pkgs) {
+            for entry in rd.flatten() {
+                let pkg_path = entry.path();
+                let wgs = pkg_path.join("SystemAppData/wgs");
+                if !wgs.is_dir() {
+                    continue;
+                }
+                let pkg_name = entry.file_name().to_string_lossy().to_string();
+                let without_hash = pkg_name.split('_').next().unwrap_or(&pkg_name);
+                let title_raw = without_hash
+                    .split_once('.')
+                    .map(|(_, r)| r)
+                    .unwrap_or(without_hash);
+                let title = humanize_game_title(title_raw);
+                push_dir(
+                    "xbox",
+                    "Xbox App",
+                    "xbox",
+                    title,
+                    Some(pkg_name),
+                    wgs,
+                    &mut out,
+                );
+            }
+        }
+    }
+
+    if let Some(docs) = vars.get("winDocuments") {
+        scan_children(Path::new(docs).join("GOG"), "gog", "GOG", "gog", &mut out);
+        scan_children(
+            Path::new(docs).join("EA Games"),
+            "ea",
+            "EA App",
+            "ea",
+            &mut out,
+        );
+        scan_children(
+            Path::new(docs).join("Electronic Arts"),
+            "ea",
+            "EA App",
+            "ea",
+            &mut out,
+        );
+        scan_children(
+            Path::new(docs).join("SKIDROW"),
+            "steam-emu",
+            "SKIDROW",
+            "emu-skidrow",
+            &mut out,
+        );
+
+        for title in [
+            "StarCraft II",
+            "Diablo IV",
+            "Diablo III",
+            "Warcraft III",
+            "Heroes of the Storm",
+        ] {
+            push_dir(
+                "battlenet",
+                "Battle.net",
+                "bnet",
+                title.to_string(),
+                None,
+                Path::new(docs).join(title),
+                &mut out,
+            );
+        }
+    }
+
+    if let Some(appdata) = vars.get("winAppData") {
+        scan_children(
+            Path::new(appdata).join("Goldberg SteamEmu Saves"),
+            "steam-emu",
+            "Goldberg",
+            "emu-goldberg",
+            &mut out,
+        );
+        scan_children(
+            Path::new(appdata).join("GSE Saves"),
+            "steam-emu",
+            "GSE",
+            "emu-gse",
+            &mut out,
+        );
+        scan_children(
+            Path::new(appdata).join("EMPRESS"),
+            "steam-emu",
+            "EMPRESS",
+            "emu-empress",
+            &mut out,
+        );
+    }
+
+    if let Some(pub_dir) = vars.get("winPublic") {
+        scan_children(
+            Path::new(pub_dir).join("Documents/Steam/CODEX"),
+            "steam-emu",
+            "CODEX",
+            "emu-codex",
+            &mut out,
+        );
+        scan_children(
+            Path::new(pub_dir).join("Documents/Steam/RUNE"),
+            "steam-emu",
+            "RUNE",
+            "emu-rune",
+            &mut out,
+        );
+        scan_children(
+            Path::new(pub_dir).join("Documents/OnlineFix"),
+            "steam-emu",
+            "OnlineFix",
+            "emu-onlinefix",
+            &mut out,
+        );
+    }
+
+    out
+}
+
 /// Perform a fast, per-game discovery scan across Steam, Ryujinx, Cemu, PCSX2, other major
 /// emulators, Windows `Saved Games` / `My Games` / `Documents`, Linux Bottles, and custom entries.
 pub fn scan_all(
@@ -1558,6 +1772,11 @@ pub fn scan_all_with_vars(
 
     // 4. Standard PC save folders (Saved Games, My Games, Documents)
     for item in discover_standard_pc_folders(vars) {
+        push_unique(item);
+    }
+
+    // 4b. Storefront & Steam emulator save folders (GOG, EA, Battle.net, Xbox, Goldberg/CODEX/RUNE/EMPRESS/SKIDROW/OnlineFix)
+    for item in discover_store_and_emu_saves(vars) {
         push_unique(item);
     }
 

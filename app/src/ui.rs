@@ -576,6 +576,9 @@ fn handle_ipc_parsed(msg: &Value, ctx: &UiContext, cancel: &AtomicBool) -> Value
                         | "epic"
                         | "gog"
                         | "ea"
+                        | "battlenet"
+                        | "xbox"
+                        | "steam-emu"
                         | "ubisoft"
                 );
                 let merge_key = if is_pc_source && !display_name.starts_with("Game App ") {
