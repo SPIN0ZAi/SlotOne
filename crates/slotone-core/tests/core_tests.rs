@@ -1509,3 +1509,51 @@ fn sync_verifies_copied_blobs_and_propagates_pins_and_notes() {
     ));
     assert!(vault_c.list_snapshots("rpg").unwrap().is_empty());
 }
+
+/// Phase 1 Item 2: `Vault::latest_healthy_snapshot` must skip newer empty or flagged snapshots
+/// and return `None` when no healthy backup exists.
+#[test]
+fn latest_healthy_snapshot_skips_flagged_and_empty_snapshots() {
+    let tmp = tempdir().unwrap();
+    let save_dir = tmp.path().join("save_dir");
+    fs::create_dir_all(&save_dir).unwrap();
+    fs::write(save_dir.join("slot0.sav"), vec![b'A'; 4096]).unwrap();
+
+    let vault = Vault::open(tmp.path().join("vault")).unwrap();
+    let (healthy, _) =
+        create_snapshot(&vault, "rpg", "RPG", "custom", &save_dir, None, false).unwrap();
+    assert!(healthy.is_healthy());
+
+    // Newer shrunken (flagged) snapshot
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(save_dir.join("slot0.sav"), b"tiny").unwrap();
+    let (flagged, _) =
+        create_snapshot(&vault, "rpg", "RPG", "custom", &save_dir, None, true).unwrap();
+    assert!(!flagged.is_healthy());
+
+    let picked = vault
+        .latest_healthy_snapshot("rpg")
+        .unwrap()
+        .expect("should fall back to older healthy snapshot");
+    assert_eq!(picked.id, healthy.id);
+
+    // Game with only an empty snapshot has no healthy backup
+    let empty_dir = tmp.path().join("empty_dir");
+    fs::create_dir_all(&empty_dir).unwrap();
+    create_snapshot(
+        &vault,
+        "empty_rpg",
+        "Empty RPG",
+        "custom",
+        &empty_dir,
+        None,
+        true,
+    )
+    .unwrap();
+    assert!(
+        vault
+            .latest_healthy_snapshot("empty_rpg")
+            .unwrap()
+            .is_none()
+    );
+}

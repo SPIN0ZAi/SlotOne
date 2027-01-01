@@ -506,6 +506,8 @@ fn handle_ipc_parsed(msg: &Value, ctx: &UiContext, cancel: &AtomicBool) -> Value
                     "healthySnapshotCount": backup_health.healthy_snapshot_count,
                     "unhealthySnapshotCount": backup_health.unhealthy_snapshot_count,
                     "latestHealthWarning": backup_health.latest_health_warning,
+                    "lastHealthySnapshotId": backup_health.last_healthy_snapshot_id,
+                    "lastHealthySnapshotUtc": backup_health.last_healthy_snapshot_utc,
                 });
 
                 // Merge duplicate PC save folders (e.g. Cyberpunk 2077 in Steam + Saved Games + Documents)
@@ -620,6 +622,8 @@ fn handle_ipc_parsed(msg: &Value, ctx: &UiContext, cancel: &AtomicBool) -> Value
                     "unhealthySnapshotCount": backup_health.unhealthy_snapshot_count,
                     "latestSnapshotUtc": backup_health.latest_snapshot_utc,
                     "latestHealthWarning": backup_health.latest_health_warning,
+                    "lastHealthySnapshotId": backup_health.last_healthy_snapshot_id,
+                    "lastHealthySnapshotUtc": backup_health.last_healthy_snapshot_utc,
                     "note": it.note,
                     "hasSave": true,
                     "favorite": fav,
@@ -728,6 +732,8 @@ fn handle_ipc_parsed(msg: &Value, ctx: &UiContext, cancel: &AtomicBool) -> Value
                     "unhealthySnapshotCount": 0,
                     "latestSnapshotUtc": null,
                     "latestHealthWarning": null,
+                    "lastHealthySnapshotId": null,
+                    "lastHealthySnapshotUtc": null,
                     "note": "Installed game (no save folder linked yet)",
                     "hasSave": false,
                     "favorite": fav,
@@ -920,9 +926,14 @@ fn handle_ipc_parsed(msg: &Value, ctx: &UiContext, cancel: &AtomicBool) -> Value
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
-            let sid = msg.get("snapshotId").and_then(|v| v.as_str()).unwrap_or("");
-            let rep =
-                restore_snapshot(&ctx.vault, &gid, sid, None, true).map_err(|e| e.to_string())?;
+            let sid = msg.get("snapshotId").and_then(|v| v.as_str());
+            let confirm_flagged = msg
+                .get("confirmFlagged")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let target_snap = resolve_restore_target(&ctx.vault, &gid, sid, confirm_flagged)?;
+            let rep = restore_snapshot(&ctx.vault, &gid, &target_snap.id, None, true)
+                .map_err(|e| e.to_string())?;
             let target = ctx
                 .launch_map
                 .lock()
@@ -1312,9 +1323,14 @@ fn handle_ipc_parsed(msg: &Value, ctx: &UiContext, cancel: &AtomicBool) -> Value
                 return Err("Cancelled by user.".into());
             }
             let gid = msg.get("gameId").and_then(|v| v.as_str()).unwrap_or("");
-            let sid = msg.get("snapshotId").and_then(|v| v.as_str()).unwrap_or("");
-            let rep =
-                restore_snapshot(&ctx.vault, gid, sid, None, true).map_err(|e| e.to_string())?;
+            let sid = msg.get("snapshotId").and_then(|v| v.as_str());
+            let confirm_flagged = msg
+                .get("confirmFlagged")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let target_snap = resolve_restore_target(&ctx.vault, gid, sid, confirm_flagged)?;
+            let rep = restore_snapshot(&ctx.vault, gid, &target_snap.id, None, true)
+                .map_err(|e| e.to_string())?;
             Ok(json!({ "report": rep }))
         }
         "pin" => {
@@ -1860,9 +1876,12 @@ pub(crate) struct BackupHealthSummary {
     pub unhealthy_snapshot_count: usize,
     pub latest_snapshot_utc: Option<String>,
     pub latest_health_warning: Option<String>,
+    pub last_healthy_snapshot_id: Option<String>,
+    pub last_healthy_snapshot_utc: Option<String>,
 }
 
 pub(crate) fn summarize_backups(snaps: &[SnapshotMeta]) -> BackupHealthSummary {
+    let last_healthy = snaps.iter().find(|s| s.is_healthy());
     BackupHealthSummary {
         snapshot_count: snaps.len(),
         healthy_snapshot_count: snaps.iter().filter(|s| s.is_healthy()).count(),
@@ -1871,6 +1890,8 @@ pub(crate) fn summarize_backups(snaps: &[SnapshotMeta]) -> BackupHealthSummary {
         latest_health_warning: snaps
             .first()
             .and_then(|s| s.effective_health_warning().map(str::to_string)),
+        last_healthy_snapshot_id: last_healthy.map(|s| s.id.clone()),
+        last_healthy_snapshot_utc: last_healthy.map(|s| s.created_utc.clone()),
     }
 }
 
@@ -1897,6 +1918,45 @@ pub(crate) fn merge_backup_health_into_game(existing: &mut Value, incoming: &Bac
     {
         existing["latestHealthWarning"] = json!(warn);
     }
+
+    if let (Some(inc_id), Some(inc_utc)) = (
+        incoming.last_healthy_snapshot_id.as_deref(),
+        incoming.last_healthy_snapshot_utc.as_deref(),
+    ) && inc_utc > existing["lastHealthySnapshotUtc"].as_str().unwrap_or("")
+    {
+        existing["lastHealthySnapshotId"] = json!(inc_id);
+        existing["lastHealthySnapshotUtc"] = json!(inc_utc);
+    }
+}
+
+pub(crate) fn resolve_restore_target(
+    vault: &Vault,
+    game_id: &str,
+    snapshot_id: Option<&str>,
+    confirm_flagged: bool,
+) -> Result<SnapshotMeta, String> {
+    if let Some(sid) = snapshot_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let meta = vault
+            .load_snapshot(game_id, sid)
+            .map_err(|e| e.to_string())?;
+        if !meta.is_healthy() && !confirm_flagged {
+            let reason = meta
+                .effective_health_warning()
+                .unwrap_or("This backup is flagged as unhealthy.");
+            return Err(format!(
+                "Flagged backup '{}' requires confirmation before restoring: {}",
+                meta.id, reason
+            ));
+        }
+        return Ok(meta);
+    }
+
+    vault
+        .latest_healthy_snapshot(game_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| {
+            "No healthy backup found for this game. Open History to inspect or confirm a flagged backup.".to_string()
+        })
 }
 
 fn build_recent_snapshot_json(
@@ -1926,7 +1986,7 @@ fn build_recent_snapshot_json(
 mod tests {
     use super::{
         APP_JS, INDEX_HTML, STYLES_CSS, build_recent_snapshot_json, is_blocking_worker_action,
-        merge_backup_health_into_game, summarize_backups,
+        merge_backup_health_into_game, resolve_restore_target, summarize_backups,
     };
     use serde_json::json;
     use slotone_core::{SnapshotMeta, Vault, create_snapshot};
@@ -2075,6 +2135,70 @@ mod tests {
                 is_blocking_worker_action(action),
                 "{action} must execute off the WebView UI thread"
             );
+        }
+    }
+
+    #[test]
+    fn restore_defaults_to_last_healthy_and_requires_confirmation_for_flagged() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = Vault::open(tmp.path().join("vault")).unwrap();
+        let save_dir = tmp.path().join("save");
+        std::fs::create_dir_all(&save_dir).unwrap();
+        std::fs::write(save_dir.join("slot0.sav"), vec![b'S'; 4096]).unwrap();
+
+        let (healthy, _) =
+            create_snapshot(&vault, "rpg", "RPG", "custom", &save_dir, None, false).unwrap();
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(save_dir.join("slot0.sav"), b"tiny").unwrap();
+        let (flagged, _) =
+            create_snapshot(&vault, "rpg", "RPG", "custom", &save_dir, None, true).unwrap();
+
+        // 1. Summary exposes last healthy backup metadata
+        let snaps = vault.list_snapshots("rpg").unwrap();
+        let summary = summarize_backups(&snaps);
+        assert_eq!(
+            summary.last_healthy_snapshot_id.as_deref(),
+            Some(healthy.id.as_str())
+        );
+        assert_eq!(
+            summary.last_healthy_snapshot_utc.as_deref(),
+            Some(healthy.created_utc.as_str())
+        );
+
+        // 2. Omitting snapshotId defaults to the last healthy backup
+        let default_target = resolve_restore_target(&vault, "rpg", None, false).unwrap();
+        assert_eq!(default_target.id, healthy.id);
+
+        // 3. Flagged snapshot requires explicit confirmation
+        let unconfirmed = resolve_restore_target(&vault, "rpg", Some(&flagged.id), false);
+        assert!(
+            unconfirmed.is_err(),
+            "restoring a flagged backup without confirmFlagged must fail"
+        );
+        let confirmed = resolve_restore_target(&vault, "rpg", Some(&flagged.id), true).unwrap();
+        assert_eq!(confirmed.id, flagged.id);
+
+        // 4. Game with no healthy backup fails clearly when defaulting
+        let empty_dir = tmp.path().join("empty");
+        std::fs::create_dir_all(&empty_dir).unwrap();
+        create_snapshot(&vault, "only_bad", "Bad", "custom", &empty_dir, None, true).unwrap();
+        assert!(resolve_restore_target(&vault, "only_bad", None, false).is_err());
+
+        // 5. Frontend has confirmation dialog & last-healthy controls wired
+        for id in [
+            "id=\"flagged-restore-dialog\"",
+            "id=\"btn-drawer-restore-healthy\"",
+            "id=\"btn-drawer-load-healthy\"",
+        ] {
+            assert!(INDEX_HTML.contains(id), "index.html missing {id}");
+        }
+        for needle in [
+            "lastHealthySnapshotId",
+            "confirmFlagged",
+            "flagged-restore-dialog",
+        ] {
+            assert!(APP_JS.contains(needle), "app.js missing {needle}");
         }
     }
 }

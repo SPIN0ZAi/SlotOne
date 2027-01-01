@@ -371,6 +371,8 @@
           <h2 id="drawer-title">Game Title</h2>
           <div class="drawer-cta">
             <button id="btn-drawer-play" class="btn-coral hidden" type="button">▶ Play</button>
+            <button id="btn-drawer-load-healthy" class="btn-glass-sm hidden" type="button" title="Go back to the last healthy save and launch the game">▶ Load &amp; Play (Healthy)</button>
+            <button id="btn-drawer-restore-healthy" class="btn-glass-sm hidden" type="button" title="Go back to the last healthy save">Go back to last healthy save</button>
             <button id="btn-drawer-fav" class="btn-glass-sm" type="button" title="Toggle Favorite">☆ Favorite</button>
             <button id="btn-drawer-snapshot" class="btn-white" type="button">Snapshot Now</button>
             <button id="btn-drawer-link-exe" class="btn-glass-sm" type="button">Link .exe</button>
@@ -503,7 +505,7 @@
         <span>Note (Optional)</span>
         <input id="custom-note" type="text" placeholder="e.g. Main 100% playthrough" />
       </label>
-      <div class="dialog-actions">
+      <div class="dialog-actions flagged-restore-actions">
         <button id="btn-cancel-custom" class="btn-glass-sm" type="button">Cancel</button>
         <button class="btn-coral" type="submit">Add Game</button>
       </div>
@@ -546,7 +548,7 @@
     <div id="rescue-preview-box" class="rescue-preview hidden">
       <div class="rescue-summary" id="rescue-summary"></div>
       <div class="rescue-preview-list" id="rescue-preview-list"></div>
-      <div class="dialog-actions">
+      <div class="dialog-actions flagged-restore-actions">
         <button id="btn-rescue-cancel-preview" class="btn-glass-sm" type="button">Cancel</button>
         <button id="btn-rescue-confirm-restore" class="btn-coral" type="button">Restore Everything to This PC</button>
       </div>
@@ -597,13 +599,26 @@
         <input id="install-safety-check" type="checkbox" checked />
         <span>Back up my existing save into the Vault first (recommended — 1-click undo)</span>
       </label>
-      <div class="dialog-actions">
+      <div class="dialog-actions flagged-restore-actions">
         <button id="btn-install-cancel" class="btn-glass-sm" type="button">Cancel</button>
         <button id="btn-install-confirm" class="btn-coral" type="button">Backup &amp; Apply Save</button>
       </div>
     </div>
 
     <div id="install-done-box" class="rescue-done hidden"></div>
+  </dialog>
+
+  <!-- Flagged Backup Restore Confirmation Dialog -->
+  <dialog id="flagged-restore-dialog" class="dialog" aria-labelledby="flagged-restore-title">
+    <h2 id="flagged-restore-title">Confirm using flagged backup</h2>
+    <p id="flagged-restore-desc" class="muted"></p>
+    <div id="flagged-restore-warn" class="snap-warning flagged-restore-warn"></div>
+    <p id="flagged-restore-meta" class="muted"></p>
+    <div class="dialog-actions flagged-restore-actions">
+      <button id="btn-flagged-cancel" class="btn-glass-sm" type="button">Cancel</button>
+      <button id="btn-flagged-use-healthy" class="btn-coral hidden" type="button">Use Last Healthy Save</button>
+      <button id="btn-flagged-confirm" class="btn-glass-sm btn-danger-ghost" type="button">Confirm &amp; Use Flagged Save</button>
+    </div>
   </dialog>
 
   <!-- Window-wide Native Drag & Drop Overlay -->

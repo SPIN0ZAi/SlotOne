@@ -691,6 +691,12 @@ impl Vault {
         Ok(snaps)
     }
 
+    /// Returns the newest healthy snapshot for `game_id`, skipping empty or flagged backups.
+    pub fn latest_healthy_snapshot(&self, game_id: &str) -> Result<Option<SnapshotMeta>> {
+        let snaps = self.list_snapshots(game_id)?;
+        Ok(snaps.into_iter().find(SnapshotMeta::is_healthy))
+    }
+
     pub fn load_snapshot(&self, game_id: &str, snapshot_id: &str) -> Result<SnapshotMeta> {
         let valid_gid = validate_vault_id(game_id)?;
         let valid_sid = validate_vault_id(snapshot_id)?;

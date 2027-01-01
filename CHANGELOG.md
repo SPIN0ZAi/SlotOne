@@ -5,6 +5,7 @@ All notable changes to SlotOne are documented here.
 ## Unreleased
 
 ### Fixed (Roadmap v2 — Phase 1: Finish the Safety Work)
+- **Healthy Restore Defaults & Flagged Backup Confirmation:** Added `Vault::latest_healthy_snapshot` in `slotone-core` and `resolve_restore_target` in `app/src/ui.rs` so `restore` / `restore_and_play` default to the last healthy backup when `snapshotId` is omitted and require explicit `confirmFlagged: true` before using a flagged backup. Added `#btn-drawer-restore-healthy` (`"Go back to last healthy save"`), `#btn-drawer-load-healthy` (`"▶ Load & Play (Healthy)"`), and the `#flagged-restore-dialog` confirmation modal (with a one-click **"Use Last Healthy Save"** option) in the desktop UI.
 - **Backup Health Warnings in Desktop App:** Surfaced `SnapshotMeta.health_warning` (plus legacy zero-file/zero-byte `!is_healthy()` fallback via `SnapshotMeta::effective_health_warning()`) across the desktop app—including a top-of-drawer warning banner (`#drawer-health-banner`), amber warning badges and plain-language warning callouts on flagged backups in **Saves**, warning indicators on Library cards/rows, Right-Rail avatars, Home showcase/activity cards, multi-folder `saveRoots`, and immediate backup toast alerts—using theme design tokens only and player-facing wording (`"Go back to this save"`).
 
 ### Added (Phase 1 Exit Gate)

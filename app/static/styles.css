@@ -725,3 +725,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex="0"]:
 .btn-compact {
   padding: var(--space-xs) var(--space-md);
 }
+.flagged-restore-warn {
+  margin: var(--space-sm) 0;
+}
+.flagged-restore-actions {
+  flex-wrap: wrap;
+}
