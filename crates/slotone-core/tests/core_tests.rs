@@ -2066,3 +2066,65 @@ fn phase3_gate_30_game_fixture_and_no_unsafe_roots() {
         );
     }
 }
+
+/// Phase 3 Items 4 & 5: Registry save parsing from Ludusavi YAML and "Find my save"
+/// baseline capture + diff detection.
+#[test]
+fn registry_saves_and_find_my_save_baseline_diff() {
+    use slotone_core::discovery::{capture_save_baseline, diff_save_baseline};
+    use slotone_core::parse_ludusavi_manifest_yaml;
+    use std::collections::HashMap;
+
+    // 1. Registry entries in Ludusavi manifest YAML are captured on GameDefinition
+    let yaml = r#"
+"Registry Game":
+  registry:
+    "HKEY_CURRENT_USER/Software/IndieDev/RegistryGame":
+      when:
+        - os: windows
+"#;
+    let defs = parse_ludusavi_manifest_yaml(yaml, Some("windows"), None);
+    assert_eq!(defs.len(), 1);
+    assert_eq!(
+        defs[0].registry_keys,
+        vec!["HKEY_CURRENT_USER/Software/IndieDev/RegistryGame"]
+    );
+
+    // 2. "Find my save": capture baseline -> player saves in game -> diff finds the changed folder
+    let tmp = tempdir().unwrap();
+    let home = tmp.path().join("Users/Player");
+    let locallow = home.join("AppData/LocalLow");
+    let existing_dir = locallow.join("OldStudio/ExistingGame");
+    fs::create_dir_all(&existing_dir).unwrap();
+    fs::write(existing_dir.join("old.sav"), b"old").unwrap();
+
+    let mut vars = HashMap::new();
+    vars.insert("home".into(), home.display().to_string());
+    vars.insert("winLocalLow".into(), locallow.display().to_string());
+    vars.insert(
+        "winDocuments".into(),
+        home.join("Documents").display().to_string(),
+    );
+    vars.insert(
+        "winSavedGames".into(),
+        home.join("Saved Games").display().to_string(),
+    );
+    vars.insert(
+        "winAppData".into(),
+        home.join("AppData/Roaming").display().to_string(),
+    );
+    vars.insert(
+        "winLocalAppData".into(),
+        home.join("AppData/Local").display().to_string(),
+    );
+
+    let baseline = capture_save_baseline(&vars);
+    let new_save_dir = locallow.join("NewStudio/BrandNewGame");
+    fs::create_dir_all(&new_save_dir).unwrap();
+    fs::write(new_save_dir.join("slot0.sav"), b"fresh-in-game-save").unwrap();
+
+    let candidates = diff_save_baseline(&baseline, &vars);
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].suggested_name, "Brand New Game");
+    assert_eq!(candidates[0].changed_files, 1);
+}

@@ -1866,8 +1866,171 @@ pub fn make_custom_game(
         source_kind: source_kind.to_string(),
         external_id: None,
         paths,
+        registry_keys: Vec::new(),
         note,
     }
+}
+
+/// Snapshot of file sizes and modification times across user save roots for "Find my save".
+#[derive(Debug, Clone)]
+pub struct SaveBaseline {
+    pub files: std::collections::BTreeMap<PathBuf, (u64, u64)>,
+}
+
+/// A save folder that changed since `capture_save_baseline`.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangedSaveCandidate {
+    pub folder_path: String,
+    pub suggested_name: String,
+    pub changed_files: usize,
+    pub total_bytes: u64,
+}
+
+fn collect_baseline_dir(
+    dir: &Path,
+    depth: usize,
+    out: &mut std::collections::BTreeMap<PathBuf, (u64, u64)>,
+) {
+    if depth > 4 {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let p = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&p) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if matches!(
+                name.as_str(),
+                "temp" | "cache" | "caches" | "crashdumps" | "logs" | "microsoft" | "google"
+            ) {
+                continue;
+            }
+            collect_baseline_dir(&p, depth + 1, out);
+        } else if meta.is_file() {
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            out.insert(p, (meta.len(), mtime));
+        }
+    }
+}
+
+fn baseline_scan_roots(vars: &HashMap<String, String>) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    for key in [
+        "winSavedGames",
+        "winDocuments",
+        "winLocalLow",
+        "winAppData",
+        "winLocalAppData",
+        "xdgData",
+        "xdgConfig",
+    ] {
+        if let Some(p) = vars.get(key) {
+            let pb = PathBuf::from(p);
+            if pb.is_dir() {
+                roots.push(pb);
+            }
+        }
+    }
+    roots
+}
+
+/// Capture a lightweight baseline of user save roots before saving in-game.
+pub fn capture_save_baseline(vars: &HashMap<String, String>) -> SaveBaseline {
+    let mut files = std::collections::BTreeMap::new();
+    for r in baseline_scan_roots(vars) {
+        collect_baseline_dir(&r, 0, &mut files);
+    }
+    SaveBaseline { files }
+}
+
+/// Compare current user save roots against `before` and return changed save folders.
+pub fn diff_save_baseline(
+    before: &SaveBaseline,
+    vars: &HashMap<String, String>,
+) -> Vec<ChangedSaveCandidate> {
+    let after = capture_save_baseline(vars);
+    let mut by_folder: std::collections::BTreeMap<PathBuf, (usize, u64)> =
+        std::collections::BTreeMap::new();
+
+    for (path, (size, mtime)) in &after.files {
+        let changed = match before.files.get(path) {
+            Some((old_size, old_mtime)) => old_size != size || old_mtime != mtime,
+            None => true,
+        };
+        if !changed {
+            continue;
+        }
+        let Some(parent) = path.parent() else {
+            continue;
+        };
+        if is_unsafe_save_root(parent, vars) {
+            continue;
+        }
+        let entry = by_folder.entry(parent.to_path_buf()).or_insert((0, 0));
+        entry.0 += 1;
+        entry.1 = entry.1.saturating_add(*size);
+    }
+
+    let mut candidates: Vec<ChangedSaveCandidate> = by_folder
+        .into_iter()
+        .map(|(dir, (changed_files, total_bytes))| {
+            let raw_name = dir
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "Detected Game".into());
+            ChangedSaveCandidate {
+                folder_path: dir.display().to_string(),
+                suggested_name: humanize_game_title(&raw_name),
+                changed_files,
+                total_bytes,
+            }
+        })
+        .collect();
+    candidates.sort_by_key(|a| std::cmp::Reverse(a.changed_files));
+    candidates.truncate(20);
+    candidates
+}
+
+/// Export a Windows `HKEY_CURRENT_USER\Software\...` registry save key to a `.reg` file.
+#[cfg(windows)]
+pub fn export_registry_save_to_file(key_path: &str, out_file: &Path) -> crate::error::Result<bool> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let normalized = key_path.trim().replace('/', "\\");
+    if !normalized
+        .to_ascii_lowercase()
+        .starts_with("hkey_current_user\\software\\")
+    {
+        return Ok(false);
+    }
+    let status = std::process::Command::new("reg")
+        .args(["export", &normalized, &out_file.display().to_string(), "/y"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| crate::error::io_err(out_file, e))?;
+    Ok(status.status.success())
+}
+
+#[cfg(not(windows))]
+pub fn export_registry_save_to_file(
+    _key_path: &str,
+    _out_file: &Path,
+) -> crate::error::Result<bool> {
+    Ok(false)
 }
 
 /// Fast recursive file count, byte sum & latest modification timestamp.

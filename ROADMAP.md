@@ -77,11 +77,11 @@ Remove the endlessly rotating statistics rings. Honour reduced motion. Animate m
 **Gate:** before and after screenshots, smooth on a 300-game mock library on a modest PC, and three gamers can restore a save without help.
 
 ## Phase 3: find every save
-- Fetch the [Ludusavi manifest](https://github.com/mtkennerly/ludusavi-manifest) automatically and cache it. Credit it and PCGamingWiki.
-- Scan AppData Local, LocalLow and Roaming through the manifest. Add GOG, EA, Battle.net, Xbox app, and Steam emulator folders.
-- Follow the real Windows Documents location (OneDrive redirection).
-- Add registry saves.
-- **"Find my save":** save in game, SlotOne shows what changed, one click tracks it.
+- [x] Fetch the [Ludusavi manifest](https://github.com/mtkennerly/ludusavi-manifest) automatically and cache it. Credit it and PCGamingWiki.
+- [x] Scan AppData Local, LocalLow and Roaming through the manifest. Add GOG, EA, Battle.net, Xbox app, and Steam emulator folders.
+- [x] Follow the real Windows Documents location (OneDrive redirection).
+- [x] Add registry saves.
+- [x] **"Find my save":** save in game, SlotOne shows what changed, one click tracks it.
 
 **Gate:** a 30-game fixture set is detected, with no drive, home or system folder accepted.
 

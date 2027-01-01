@@ -116,6 +116,7 @@ struct UiContext {
     local_info_cache: Arc<Mutex<HashMap<String, LocalGameInfo>>>,
     initial_nxm: Arc<Mutex<Option<String>>>,
     op_cancels: Arc<Mutex<HashMap<u64, Arc<AtomicBool>>>>,
+    find_save_baseline: Arc<Mutex<Option<slotone_core::discovery::SaveBaseline>>>,
     proxy: EventLoopProxy<UserEvent>,
 }
 
@@ -192,6 +193,7 @@ pub fn run_gui(
         local_info_cache: Arc::new(Mutex::new(HashMap::new())),
         initial_nxm: Arc::new(Mutex::new(initial_nxm)),
         op_cancels: Arc::new(Mutex::new(HashMap::new())),
+        find_save_baseline: Arc::new(Mutex::new(None)),
         proxy: proxy.clone(),
     });
 
@@ -421,6 +423,8 @@ pub(crate) fn is_blocking_worker_action(action: &str) -> bool {
             | "search_community_saves"
             | "download_community_save"
             | "resolve_nxm"
+            | "find_save_start"
+            | "find_save_diff"
     )
 }
 
@@ -434,6 +438,8 @@ fn operation_progress_label(action: &str) -> Option<&'static str> {
         "clean" => Some("Cleaning old snapshots…"),
         "sync_folder" => Some("Syncing vault folder…"),
         "apply_save_install" => Some("Installing save pack…"),
+        "find_save_start" => Some("Capturing save baseline…"),
+        "find_save_diff" => Some("Checking changed save folders…"),
         _ => None,
     }
 }
@@ -966,6 +972,27 @@ fn handle_ipc_parsed(msg: &Value, ctx: &UiContext, cancel: &AtomicBool) -> Value
             });
 
             Ok(json!({ "started": true, "total": total }))
+        }
+        "find_save_start" => {
+            let vars = slotone_core::discovery::system_template_vars();
+            let baseline = slotone_core::discovery::capture_save_baseline(&vars);
+            let file_count = baseline.files.len();
+            if let Ok(mut guard) = ctx.find_save_baseline.lock() {
+                *guard = Some(baseline);
+            }
+            Ok(json!({ "baselineFiles": file_count }))
+        }
+        "find_save_diff" => {
+            let guard = ctx
+                .find_save_baseline
+                .lock()
+                .map_err(|_| "Baseline lock poisoned".to_string())?;
+            let Some(ref before) = *guard else {
+                return Err("Click 'Start Watching' first, then save inside your game.".into());
+            };
+            let vars = slotone_core::discovery::system_template_vars();
+            let candidates = slotone_core::discovery::diff_save_baseline(before, &vars);
+            Ok(json!({ "candidates": candidates }))
         }
         "launch_game" => {
             let gid = msg

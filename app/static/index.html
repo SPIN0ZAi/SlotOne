@@ -217,6 +217,7 @@
             <p id="library-sub" class="muted">0 save folders</p>
           </div>
           <div class="lib-controls">
+            <button id="btn-find-my-save" class="btn-glass-sm" type="button" title="Save in game and let SlotOne detect what changed">Find My Save</button>
             <select id="sort-select" class="select-pill" aria-label="Sort games">
               <option value="recent">Sort: Recent</option>
               <option value="name">Sort: Name A–Z</option>
@@ -621,6 +622,19 @@
     </div>
 
     <div id="install-done-box" class="rescue-done hidden"></div>
+  </dialog>
+
+  <!-- Find My Save Dialog -->
+  <dialog id="find-save-dialog" class="dialog" aria-labelledby="find-save-title">
+    <h2 id="find-save-title">Find My Save</h2>
+    <p class="muted">1) Click <strong>Start Watching</strong>, 2) save your game, then 3) click <strong>Check Changes</strong> to track the modified folder in one click.</p>
+    <div id="find-save-status" class="health-result hidden"></div>
+    <div id="find-save-results" class="rescue-preview-list"></div>
+    <div class="dialog-actions flagged-restore-actions">
+      <button id="btn-find-save-close" class="btn-glass-sm" type="button">Close</button>
+      <button id="btn-find-save-start" class="btn-glass-sm" type="button">Start Watching</button>
+      <button id="btn-find-save-diff" class="btn-coral" type="button" disabled>Check Changes</button>
+    </div>
   </dialog>
 
   <!-- Flagged Backup Restore Confirmation Dialog -->
