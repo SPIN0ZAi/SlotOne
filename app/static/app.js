@@ -2217,6 +2217,61 @@
     } catch (err) { showToast(`Add folder error: ${err.message}`); }
   });
 
+  document.querySelectorAll(".js-rescue-test").forEach((b) => b.addEventListener("click", async () => {
+    try {
+      const picked = await ipc("pick_rescue_zip");
+      if (!picked.path) return;
+      showToast("Running isolated test-restore to verify backup…");
+      const res = await ipc("rescue_test_restore", { zipPath: picked.path });
+      showToast(`Safe to format! Test-restored ${res.restoredFiles} file(s) across ${res.restoredGames} game(s).`);
+    } catch (err) {
+      showToast(`Test-restore failed — DO NOT FORMAT YET: ${err.message}`);
+    }
+  }));
+
+  let activeConflict = null;
+  async function openConflictCompare(conflict) {
+    try {
+      const cmp = await ipc("compare_conflict", {
+        gameId: conflict.game_id,
+        localHeadId: conflict.local_head_id,
+        remoteHeadId: conflict.remote_head_id,
+      });
+      activeConflict = cmp;
+      document.getElementById("conflict-compare-summary").textContent =
+        `${cmp.gameName}: both snapshots are preserved safely in your vault.`;
+      const sides = document.getElementById("conflict-compare-sides");
+      sides.replaceChildren(
+        el("div", "snap-meta", `Local: ${cmp.local.createdUtc} · ${cmp.local.fileCount} files · ${formatBytes(cmp.local.totalBytes)} · ${cmp.local.device}`),
+        el("div", "snap-meta", `Remote: ${cmp.remote.createdUtc} · ${cmp.remote.fileCount} files · ${formatBytes(cmp.remote.totalBytes)} · ${cmp.remote.device}`),
+      );
+      const files = document.getElementById("conflict-compare-files");
+      files.replaceChildren();
+      [...(cmp.modified || []).map((f) => `~ ${f}`), ...(cmp.added || []).map((f) => `+ ${f}`), ...(cmp.removed || []).map((f) => `- ${f}`)]
+        .slice(0, 25)
+        .forEach((line) => files.appendChild(el("div", "snap-meta", line)));
+      document.getElementById("conflict-compare-dialog").showModal();
+    } catch (err) {
+      showToast(`Conflict compare error: ${err.message}`);
+    }
+  }
+  document.getElementById("btn-conflict-keep-both").addEventListener("click", () => {
+    document.getElementById("conflict-compare-dialog").close();
+    showToast("Both conflict snapshots kept safely in vault.");
+  });
+  document.getElementById("btn-conflict-use-local").addEventListener("click", async () => {
+    if (!activeConflict) return;
+    document.getElementById("conflict-compare-dialog").close();
+    await ipc("restore", { gameId: activeConflict.gameId, snapshotId: activeConflict.local.id });
+    showToast(`Restored Local snapshot for ${activeConflict.gameName}.`);
+  });
+  document.getElementById("btn-conflict-use-remote").addEventListener("click", async () => {
+    if (!activeConflict) return;
+    document.getElementById("conflict-compare-dialog").close();
+    await ipc("restore", { gameId: activeConflict.gameId, snapshotId: activeConflict.remote.id });
+    showToast(`Restored Remote snapshot for ${activeConflict.gameName}.`);
+  });
+
   document.getElementById("btn-sync").addEventListener("click", async () => {
     const out = document.getElementById("sync-result");
     try {
@@ -2228,6 +2283,15 @@
         ? ` Skipped ${skipped.length} game(s) with invalid manifests (${skipped.map((s) => s.game_id).join(", ")}).`
         : "";
       out.textContent = `Synced with ${picked.path} — pushed ${r.pushed_snapshots} snap(s)/${r.pushed_blobs} blob(s), pulled ${r.pulled_snapshots} snap(s)/${r.pulled_blobs} blob(s), ${r.conflicts.length} conflict(s).${skipWarn}`;
+      if (r.conflicts && r.conflicts.length) {
+        const cmpBtn = document.createElement("button");
+        cmpBtn.type = "button";
+        cmpBtn.className = "btn-glass-sm";
+        cmpBtn.style.marginLeft = "8px";
+        cmpBtn.textContent = "Compare Conflicts";
+        cmpBtn.addEventListener("click", () => openConflictCompare(r.conflicts[0]));
+        out.appendChild(cmpBtn);
+      }
       out.classList.remove("hidden"); await scan(false);
     } catch (err) { out.textContent = `Sync error: ${err.message}`; out.classList.remove("hidden"); }
   });

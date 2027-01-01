@@ -22,9 +22,9 @@ sha2 = { workspace = true }
 slotone-core = { path = "../crates/slotone-core" }
 sysinfo = "0.33"
 tao = "0.37"
+tempfile = { workspace = true }
 tray-icon = "0.20"
 ureq = { version = "2.12", default-features = false, features = ["tls", "json"] }
 wry = { version = "0.57" }
 
 [dev-dependencies]
-tempfile = { workspace = true }

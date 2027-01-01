@@ -474,6 +474,8 @@ pub(crate) fn is_blocking_worker_action(action: &str) -> bool {
             | "drive_toggle_pause"
             | "drive_disconnect"
             | "cloud_shield_check"
+            | "rescue_test_restore"
+            | "compare_conflict"
             | "get_settings"
             | "launch_game"
             | "game_details"
@@ -1905,6 +1907,77 @@ fn handle_ipc_parsed(msg: &Value, ctx: &UiContext, cancel: &AtomicBool) -> Value
             });
             Ok(json!({ "started": true }))
         }
+        "rescue_test_restore" => {
+            let zip_str = msg.get("zipPath").and_then(|v| v.as_str()).unwrap_or("");
+            if zip_str.trim().is_empty() {
+                return Err("Missing Rescue Pack ZIP path.".into());
+            }
+            let tmp_dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+            let report = restore_rescue_pack(
+                Path::new(zip_str),
+                None,
+                None,
+                None,
+                Some(tmp_dir.path()),
+                |_, _, _| {},
+            )
+            .map_err(|e| e.to_string())?;
+            if !report.checksum_errors.is_empty() {
+                return Err(format!(
+                    "Checksum verification failed for {} file(s): {}",
+                    report.checksum_errors.len(),
+                    report.checksum_errors.join(", ")
+                ));
+            }
+            Ok(json!({
+                "verified": true,
+                "restoredGames": report.games_restored,
+                "restoredFiles": report.files_restored,
+                "dirsCreated": report.dirs_created,
+            }))
+        }
+        "compare_conflict" => {
+            let gid = msg.get("gameId").and_then(|v| v.as_str()).unwrap_or("");
+            let local_id = msg
+                .get("localHeadId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let remote_id = msg
+                .get("remoteHeadId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let snaps = ctx.vault.list_snapshots(gid).map_err(|e| e.to_string())?;
+            let local_snap = snaps
+                .iter()
+                .find(|s| s.id == local_id)
+                .ok_or_else(|| format!("Local snapshot '{local_id}' not found."))?;
+            let remote_snap = snaps
+                .iter()
+                .find(|s| s.id == remote_id)
+                .ok_or_else(|| format!("Remote snapshot '{remote_id}' not found."))?;
+            let diff = slotone_core::diff_snapshots(local_snap, remote_snap);
+            Ok(json!({
+                "gameId": gid,
+                "gameName": local_snap.game_name,
+                "local": {
+                    "id": local_snap.id,
+                    "createdUtc": local_snap.created_utc,
+                    "fileCount": local_snap.file_count,
+                    "totalBytes": local_snap.total_bytes,
+                    "device": local_snap.device,
+                },
+                "remote": {
+                    "id": remote_snap.id,
+                    "createdUtc": remote_snap.created_utc,
+                    "fileCount": remote_snap.file_count,
+                    "totalBytes": remote_snap.total_bytes,
+                    "device": remote_snap.device,
+                },
+                "added": diff.added,
+                "removed": diff.removed,
+                "modified": diff.modified,
+            }))
+        }
         "consume_initial_nxm" => {
             let url = ctx.initial_nxm.lock().ok().and_then(|mut g| g.take());
             Ok(json!({ "url": url }))
@@ -2718,5 +2791,15 @@ mod tests {
         assert!(INDEX_HTML.contains("id=\"btn-cloud-shield-undo\""));
         assert!(APP_JS.contains("cloud_shield_check"));
         assert!(is_blocking_worker_action("cloud_shield_check"));
+    }
+
+    #[test]
+    fn format_day_test_restore_and_conflict_compare_wired() {
+        assert!(INDEX_HTML.contains("js-rescue-test"));
+        assert!(INDEX_HTML.contains("id=\"conflict-compare-dialog\""));
+        assert!(APP_JS.contains("rescue_test_restore"));
+        assert!(APP_JS.contains("compare_conflict"));
+        assert!(is_blocking_worker_action("rescue_test_restore"));
+        assert!(is_blocking_worker_action("compare_conflict"));
     }
 }
