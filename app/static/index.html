@@ -416,6 +416,7 @@
           <div class="badge-row">
             <span id="drawer-platform" class="hero-pill"></span>
             <span id="drawer-playtime" class="hero-plat-icon hidden"></span>
+            <span id="drawer-cloud-badge" class="chip hidden">Not covered by Steam Cloud</span>
           </div>
           <h2 id="drawer-title">Game Title</h2>
           <div class="drawer-cta">
@@ -430,6 +431,10 @@
             <button id="btn-drawer-open" class="btn-glass-sm" type="button">Open Folder</button>
             <button id="btn-drawer-copy" class="btn-glass-sm" type="button">Copy Path</button>
             <button id="btn-drawer-hide" class="btn-glass-sm btn-danger-ghost" type="button" title="Hide from Library">Hide</button>
+          </div>
+          <div id="drawer-cloud-shield" class="health-result hidden" style="margin-top:8px;display:flex;align-items:center;justify-content:space-between;gap:10px;">
+            <span id="cloud-shield-text"></span>
+            <button id="btn-cloud-shield-undo" class="btn-coral" type="button" style="padding:5px 11px;font-size:12px;">Undo Cloud Overwrite</button>
           </div>
         </div>
       </div>

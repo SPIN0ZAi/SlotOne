@@ -473,6 +473,7 @@ pub(crate) fn is_blocking_worker_action(action: &str) -> bool {
             | "drive_sync_now"
             | "drive_toggle_pause"
             | "drive_disconnect"
+            | "cloud_shield_check"
             | "get_settings"
             | "launch_game"
             | "game_details"
@@ -1089,8 +1090,61 @@ fn handle_ipc_parsed(msg: &Value, ctx: &UiContext, cancel: &AtomicBool) -> Value
                 .ok_or_else(|| {
                     "No executable linked to this game yet. Click 'Link .exe' first.".to_string()
                 })?;
+            let save_path = msg.get("savePath").and_then(|v| v.as_str()).unwrap_or("");
+            let mut shield_id: Option<String> = None;
+            if !save_path.is_empty() && Path::new(save_path).exists() {
+                let gname = msg.get("gameName").and_then(|v| v.as_str()).unwrap_or(&gid);
+                let skind = msg
+                    .get("sourceKind")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("custom");
+                if let Ok((meta, _)) = create_snapshot_on_branch(
+                    &ctx.vault,
+                    &gid,
+                    gname,
+                    skind,
+                    Path::new(save_path),
+                    Some("Cloud Shield pre-launch backup".into()),
+                    true,
+                    Some("cloud-shield".into()),
+                    false,
+                ) {
+                    shield_id = Some(meta.id);
+                }
+            }
             let started = spawn_and_track_session(ctx, &gid, &target)?;
-            Ok(json!({ "launched": true, "startedUnix": started }))
+            Ok(json!({
+                "launched": true,
+                "startedUnix": started,
+                "cloudShieldSnapshotId": shield_id,
+            }))
+        }
+        "cloud_shield_check" => {
+            let gid = msg.get("gameId").and_then(|v| v.as_str()).unwrap_or("");
+            let snaps = ctx.vault.list_snapshots(gid).map_err(|e| e.to_string())?;
+            let shield = snaps
+                .iter()
+                .find(|s| s.branch.as_deref() == Some("cloud-shield"));
+            let latest = snaps.first();
+            if let (Some(sh), Some(cur)) = (shield, latest)
+                && sh.id != cur.id
+                && sh.tree_hash != cur.tree_hash
+            {
+                let diff = slotone_core::diff_snapshots(sh, cur);
+                let changed_count = diff.added.len() + diff.removed.len() + diff.modified.len();
+                return Ok(json!({
+                    "hasPreLaunch": true,
+                    "preLaunchId": sh.id,
+                    "preLaunchUtc": sh.created_utc,
+                    "changed": true,
+                    "changedFiles": changed_count,
+                    "summary": format!(
+                        "Cloud Shield: {} file(s) changed since pre-launch backup ({})",
+                        changed_count, sh.created_utc
+                    ),
+                }));
+            }
+            Ok(json!({ "hasPreLaunch": shield.is_some(), "changed": false }))
         }
         "restore_and_play" => {
             let gid = msg
@@ -2654,5 +2708,15 @@ mod tests {
         assert!(INDEX_HTML.contains("Back to my save"));
         assert!(APP_JS.contains("saveActiveTrial"));
         assert!(APP_JS.contains("Try Safely"));
+    }
+
+    #[test]
+    fn cloud_shield_pre_launch_and_steam_cloud_badge_wired() {
+        assert!(INDEX_HTML.contains("id=\"drawer-cloud-badge\""));
+        assert!(INDEX_HTML.contains("Not covered by Steam Cloud"));
+        assert!(INDEX_HTML.contains("id=\"drawer-cloud-shield\""));
+        assert!(INDEX_HTML.contains("id=\"btn-cloud-shield-undo\""));
+        assert!(APP_JS.contains("cloud_shield_check"));
+        assert!(is_blocking_worker_action("cloud_shield_check"));
     }
 }
