@@ -1854,3 +1854,103 @@ fn onedrive_documents_redirection_and_unsafe_root_guard() {
         found.iter().map(|g| &g.game_name).collect::<Vec<_>>()
     );
 }
+
+/// Phase 3 Item 2: Discover GOG, EA, Battle.net, Xbox app (WGS), and Steam emulator
+/// (Goldberg, GSE Saves, EMPRESS, CODEX, RUNE, OnlineFix, SKIDROW) save folders without
+/// ever returning container roots as games.
+#[test]
+fn discovers_gog_ea_battlenet_xbox_and_steam_emu_saves() {
+    use slotone_core::discovery::{discover_store_and_emu_saves, scan_all_with_vars};
+    use std::collections::HashMap;
+
+    let tmp = tempdir().unwrap();
+    let home = tmp.path().join("Users/Alice");
+    let appdata = home.join("AppData/Roaming");
+    let local = home.join("AppData/Local");
+    let locallow = home.join("AppData/LocalLow");
+    let docs = home.join("Documents");
+    let public = tmp.path().join("Users/Public");
+
+    // 1. GOG Galaxy storage
+    let gog_save = local.join("GOG.com/Galaxy/Storage/1207658924");
+    fs::create_dir_all(&gog_save).unwrap();
+    fs::write(gog_save.join("save0.dat"), b"gog-save").unwrap();
+
+    // 2. EA Games
+    let ea_save = docs.join("EA Games/Mass Effect Legendary Edition/Save");
+    fs::create_dir_all(&ea_save).unwrap();
+    fs::write(ea_save.join("Char1.pcsav"), b"ea-save").unwrap();
+
+    // 3. Battle.net (StarCraft II)
+    let bnet_save = docs.join("StarCraft II/Accounts/12345/Saves");
+    fs::create_dir_all(&bnet_save).unwrap();
+    fs::write(bnet_save.join("campaign.SC2Save"), b"bnet-save").unwrap();
+
+    // 4. Xbox App (Microsoft Store WGS)
+    let xbox_save = local.join("Packages/BethesdaSoftworks.Starfield_3275kfvn8vcwc/SystemAppData/wgs/0009000001_0000000000000000000000007BF7/slot1");
+    fs::create_dir_all(&xbox_save).unwrap();
+    fs::write(xbox_save.join("container.1"), b"xbox-save").unwrap();
+
+    // 5. Steam Emulators (Goldberg, GSE Saves, EMPRESS, CODEX, RUNE, OnlineFix, SKIDROW)
+    for p in [
+        appdata.join("Goldberg SteamEmu Saves/1091500/remote"),
+        appdata.join("GSE Saves/1245620/remote"),
+        appdata.join("EMPRESS/1659040/remote"),
+        public.join("Documents/Steam/CODEX/1174180/remote"),
+        public.join("Documents/Steam/RUNE/2358720/remote"),
+        public.join("Documents/OnlineFix/1966720/Saves"),
+        docs.join("SKIDROW/292030/Saves"),
+    ] {
+        fs::create_dir_all(&p).unwrap();
+        fs::write(p.join("save.bin"), b"emu-save").unwrap();
+    }
+
+    let mut vars = HashMap::new();
+    vars.insert("home".into(), home.display().to_string());
+    vars.insert("winAppData".into(), appdata.display().to_string());
+    vars.insert("winLocalAppData".into(), local.display().to_string());
+    vars.insert("winLocalLow".into(), locallow.display().to_string());
+    vars.insert("winDocuments".into(), docs.display().to_string());
+    vars.insert(
+        "winSavedGames".into(),
+        home.join("Saved Games").display().to_string(),
+    );
+    vars.insert("winPublic".into(), public.display().to_string());
+
+    let items = discover_store_and_emu_saves(&vars);
+    let kinds: Vec<&str> = items.iter().map(|i| i.source_kind.as_str()).collect();
+    assert!(kinds.contains(&"gog"), "missing gog: {kinds:?}");
+    assert!(kinds.contains(&"ea"), "missing ea: {kinds:?}");
+    assert!(kinds.contains(&"battlenet"), "missing battlenet: {kinds:?}");
+    assert!(kinds.contains(&"xbox"), "missing xbox: {kinds:?}");
+    assert!(
+        items
+            .iter()
+            .filter(|i| i.source_kind == "steam-emu")
+            .count()
+            >= 7,
+        "expected all 7 steam-emu entries, got: {:?}",
+        items
+            .iter()
+            .map(|i| (&i.source_kind, &i.game_name))
+            .collect::<Vec<_>>()
+    );
+
+    // Xbox package name should be humanized cleanly
+    assert!(
+        items
+            .iter()
+            .any(|i| i.source_kind == "xbox" && i.game_name.contains("Starfield")),
+        "expected humanized Starfield Xbox save, got: {:?}",
+        items
+            .iter()
+            .filter(|i| i.source_kind == "xbox")
+            .map(|i| &i.game_name)
+            .collect::<Vec<_>>()
+    );
+
+    // scan_all_with_vars integrates them seamlessly
+    let all = scan_all_with_vars(&CustomGamesFile::default(), &[], None, false, &vars);
+    assert!(all.iter().any(|g| g.source_kind == "xbox"));
+    assert!(all.iter().any(|g| g.source_kind == "steam-emu"));
+}
