@@ -1635,3 +1635,57 @@ fn restore_says_close_game_first_when_save_file_is_locked_on_windows() {
     );
     drop(single_lock);
 }
+
+/// Phase 1 Item 4: On Windows, a save folder that is an NTFS junction (`mklink /J`) must
+/// remain a junction pointing to its real target after `restore_snapshot` swaps folders.
+#[cfg(windows)]
+#[test]
+fn junction_save_folder_survives_restore() {
+    let tmp = tempdir().unwrap();
+    let real_target = tmp.path().join("real_save_target");
+    let save_junction = tmp.path().join("save_junction");
+    fs::create_dir_all(&real_target).unwrap();
+    fs::write(real_target.join("slot0.sav"), b"junction-v1").unwrap();
+
+    let status = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&save_junction)
+        .arg(&real_target)
+        .status()
+        .expect("spawn cmd mklink /J");
+    assert!(status.success(), "mklink /J failed");
+
+    let vault = Vault::open(tmp.path().join("vault")).unwrap();
+    let (s1, _) = create_snapshot(
+        &vault,
+        "junc",
+        "Junction Game",
+        "custom",
+        &save_junction,
+        None,
+        false,
+    )
+    .unwrap();
+
+    fs::write(real_target.join("slot0.sav"), b"junction-v2").unwrap();
+    fs::write(real_target.join("stale.sav"), b"stale").unwrap();
+
+    let rep = restore_snapshot(&vault, "junc", &s1.id, Some(&save_junction), false).unwrap();
+    assert_eq!(rep.restored_files, 1);
+
+    let meta = fs::symlink_metadata(&save_junction).unwrap();
+    assert!(
+        meta.file_type().is_symlink(),
+        "save_junction must remain a symlink/junction reparse point after restore"
+    );
+    assert_eq!(
+        fs::canonicalize(&save_junction).unwrap(),
+        fs::canonicalize(&real_target).unwrap(),
+        "save_junction must still resolve to real_target after restore"
+    );
+    assert_eq!(
+        fs::read(real_target.join("slot0.sav")).unwrap(),
+        b"junction-v1"
+    );
+    assert!(!real_target.join("stale.sav").exists());
+}
