@@ -21,6 +21,12 @@ jobs:
       - run: cargo test --workspace
       - run: cargo check --manifest-path crates/slotone-core/fuzz/Cargo.toml
       - run: cargo build --release
+      - run: |
+          node --check app/static/modules/ipc.js
+          node --check app/static/modules/format.js
+          node --check app/static/modules/health.js
+          node --check app/static/app.js
+          node --check scripts/preview.mjs
 
   verify-linux:
     runs-on: ubuntu-latest
@@ -38,3 +44,9 @@ jobs:
       - run: cargo test --workspace
       - run: cargo check --manifest-path crates/slotone-core/fuzz/Cargo.toml
       - run: cargo build --release
+      - run: |
+          node --check app/static/modules/ipc.js
+          node --check app/static/modules/format.js
+          node --check app/static/modules/health.js
+          node --check app/static/app.js
+          node --check scripts/preview.mjs
