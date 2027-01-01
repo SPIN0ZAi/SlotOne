@@ -1,0 +1,37 @@
+name: Fuzz Smoke
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    paths:
+      - "crates/slotone-core/**"
+      - ".github/workflows/fuzz.yml"
+  workflow_dispatch:
+    inputs:
+      seconds_per_target:
+        description: "Seconds to run each fuzz target"
+        required: false
+        default: "30"
+
+jobs:
+  fuzz-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+      - name: Run fuzz targets and record durations
+        env:
+          FUZZ_SECS: ${{ inputs.seconds_per_target || '30' }}
+        run: |
+          set -euo pipefail
+          for target in manifest snapshot_meta archive; do
+            echo "=== Fuzzing $target for ${FUZZ_SECS}s ==="
+            start_ts=$(date +%s)
+            cargo +nightly fuzz run "$target" --fuzz-dir crates/slotone-core/fuzz -- -max_total_time="$FUZZ_SECS"
+            end_ts=$(date +%s)
+            echo "=== Finished $target in $((end_ts - start_ts))s ==="
+          done
