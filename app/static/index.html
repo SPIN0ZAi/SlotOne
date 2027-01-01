@@ -258,6 +258,7 @@
           </div>
           <div class="rescue-hero-actions">
             <button class="btn-white js-rescue-export" type="button">Backup Whole PC (.zip)</button>
+            <button class="btn-glass-sm js-rescue-test" type="button">Test-Restore Before Format…</button>
             <button class="btn-glass-sm js-rescue-import" type="button">Restore on New PC…</button>
           </div>
         </div>
@@ -332,6 +333,7 @@
           </div>
           <div class="rescue-hero-actions">
             <button class="btn-white js-rescue-export" type="button">Backup Whole PC (.zip)</button>
+            <button class="btn-glass-sm js-rescue-test" type="button">Test-Restore Before Format…</button>
             <button class="btn-glass-sm js-rescue-import" type="button">Restore on New PC…</button>
           </div>
         </div>
@@ -678,6 +680,19 @@
     </div>
 
     <div id="install-done-box" class="rescue-done hidden"></div>
+  </dialog>
+
+  <!-- Sync Conflict Compare Dialog -->
+  <dialog id="conflict-compare-dialog" class="dialog" aria-labelledby="conflict-compare-title">
+    <h2 id="conflict-compare-title">Compare Sync Conflict</h2>
+    <p id="conflict-compare-summary" class="muted"></p>
+    <div id="conflict-compare-sides" class="rescue-preview-list"></div>
+    <div id="conflict-compare-files" class="rescue-preview-list"></div>
+    <div class="dialog-actions flagged-restore-actions">
+      <button id="btn-conflict-keep-both" class="btn-glass-sm" type="button">Keep Both</button>
+      <button id="btn-conflict-use-local" class="btn-glass-sm" type="button">Restore Local</button>
+      <button id="btn-conflict-use-remote" class="btn-coral" type="button">Restore Remote</button>
+    </div>
   </dialog>
 
   <!-- Find My Save Dialog -->
