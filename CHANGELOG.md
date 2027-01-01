@@ -4,6 +4,13 @@ All notable changes to SlotOne are documented here.
 
 ## Unreleased
 
+### Added (Roadmap v2 — Phase 7: Features Players Need)
+- **Shareable Progress Card & ES/FR/AR i18n (PR #48):** Added `#btn-drawer-share-card` + `#share-card-dialog` and `app/static/modules/i18n.js` supporting English, Spanish (`es`), French (`fr`), and Arabic (`ar` with automatic `dir="rtl"`).
+- **Format-Day Test-Restore Wizard & Conflict Compare UI (PR #47):** Added `rescue_test_restore` IPC (extracts & verifies Rescue Pack checksums in an isolated temp directory before declaring safe to format) and `compare_conflict` + `#conflict-compare-dialog` side-by-side compare modal.
+- **Cloud Shield & Steam Cloud Badge (PR #46):** Added automatic pre-launch `cloud-shield` snapshot in `launch_game`, `cloud_shield_check` diff/undo banner, and `"Not covered by Steam Cloud"` badge for non-Steam games.
+- **Named Playthrough Branches & Before-Mod Snapshot (PR #45):** Added `SnapshotMeta::branch`, `create_snapshot_on_branch`, `#drawer-branch-input`, and pinned `#btn-drawer-before-mod`.
+- **Windows <-> Steam Proton Path Mapping (PR #44):** Added bidirectional `map_windows_to_proton_path` and `map_proton_to_windows_path` integrated into `resolve_cross_pc_source_root`.
+
 ### Added (Roadmap v2 — Phase 6: Save Finder)
 - **Phase 6 Gate & Safe Trial Flow (PRs #41, #42, #43):** Added per-game search box (`#comm-search-input`), tag filters (`100%`, `Before Final Boss`, `New Game+`, `Starter`), platform/version/account-bound metadata enrichment, persistent **"Try Safely"** 1-button `"Back to my save"` banner (`#comm-trial-banner`), Steam Cloud guard + online ban risk warnings (`#install-safety-warnings`), and the 10-game Phase 6 gate test (`phase6_gate_10_popular_games_install_undo_or_nothing_found`).
 

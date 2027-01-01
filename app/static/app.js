@@ -2272,6 +2272,48 @@
     showToast(`Restored Remote snapshot for ${activeConflict.gameName}.`);
   });
 
+  const savedLang = (() => {
+    try { return localStorage.getItem("slotone.lang") || "en"; } catch (_) { return "en"; }
+  })();
+  const langSelect = document.getElementById("lang-select");
+  if (langSelect) {
+    langSelect.value = applyLanguage(savedLang);
+    langSelect.addEventListener("change", (e) => {
+      const chosen = applyLanguage(e.target.value);
+      try { localStorage.setItem("slotone.lang", chosen); } catch (_) {}
+      showToast(`Language set to ${chosen.toUpperCase()}`);
+    });
+  }
+
+  let shareCardText = "";
+  document.getElementById("btn-drawer-share-card").addEventListener("click", () => {
+    if (!selectedGame) return;
+    const g = selectedGame;
+    const card = document.getElementById("share-card-preview");
+    const pt = g.playtime ? formatPlaytime(g.playtime) : "—";
+    const status = g.lastHealthySnapshotId ? `Protected (${g.backupCount || 1} backup(s))` : "No backup yet";
+    card.replaceChildren(
+      el("strong", null, g.gameName),
+      el("div", "snap-meta", `Platform: ${g.sourceApp || g.sourceKind} · Playtime: ${pt}`),
+      el("div", "snap-meta", `Vault Status: ${status}`),
+    );
+    shareCardText = `${g.gameName} (${g.sourceApp || g.sourceKind}) — Playtime: ${pt} — ${status} · Backed up with SlotOne`;
+    document.getElementById("share-card-dialog").showModal();
+  });
+  document.getElementById("btn-share-card-close").addEventListener("click", () => {
+    document.getElementById("share-card-dialog").close();
+  });
+  document.getElementById("btn-share-card-copy").addEventListener("click", async () => {
+    try {
+      if (navigator.clipboard && shareCardText) {
+        await navigator.clipboard.writeText(shareCardText);
+      }
+      showToast("Progress card copied to clipboard!");
+    } catch (_) {
+      showToast("Could not access clipboard.");
+    }
+  });
+
   document.getElementById("btn-sync").addEventListener("click", async () => {
     const out = document.getElementById("sync-result");
     try {

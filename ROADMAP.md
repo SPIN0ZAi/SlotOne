@@ -124,18 +124,18 @@ No source has a save for every game. The promise is: **search everywhere allowed
 
 **Gate:** ten popular games give either a working install and undo, or a clear "nothing found".
 
-## Phase 7: features players need
+## Phase 7: features players need (Complete)
 
 | Player problem | Feature |
 |---|---|
-| [Cloud overwrote progress](https://steamcommunity.com/discussions/forum/0/4343239957173923131/) | "Cloud shield": back up before launch, compare after sync, offer to undo |
-| [Saves not in the cloud](https://steamcommunity.com/app/1903340/discussions/0/592896433808516259) | "Not covered by Steam Cloud" badge and format-day wizard |
-| [Crash left a corrupt save](https://steamcommunity.com/app/1501750/discussions/0/3880472899718413789) | "Last healthy version" button |
-| Conflict popup with two timestamps | Compare both: time, size, files changed; keep both |
-| Moving between PC and Steam Deck | Map Windows and Proton paths |
-| Cannot find the save folder | "Find my save" |
+| [Cloud overwrote progress](https://steamcommunity.com/discussions/forum/0/4343239957173923131/) | [x] "Cloud shield": back up before launch, compare after sync, offer to undo |
+| [Saves not in the cloud](https://steamcommunity.com/app/1903340/discussions/0/592896433808516259) | [x] "Not covered by Steam Cloud" badge and format-day wizard |
+| [Crash left a corrupt save](https://steamcommunity.com/app/1501750/discussions/0/3880472899718413789) | [x] "Last healthy version" button |
+| Conflict popup with two timestamps | [x] Compare both: time, size, files changed; keep both |
+| Moving between PC and Steam Deck | [x] Map Windows and Proton paths |
+| Cannot find the save folder | [x] "Find my save" |
 
-Also: format-day wizard that test-restores before saying "safe", named playthroughs and branches, before-mod snapshot, shareable progress card, Spanish, French and Arabic.
+- [x] Format-day wizard that test-restores before saying "safe", named playthroughs and branches, before-mod snapshot, shareable progress card, Spanish, French and Arabic.
 
 ## Phase 8: ship and get noticed
 - Signed installer and portable zip from CI (apply to [SignPath Foundation](https://signpath.org/terms)), winget, Scoop.
