@@ -117,6 +117,7 @@ struct UiContext {
     initial_nxm: Arc<Mutex<Option<String>>>,
     op_cancels: Arc<Mutex<HashMap<u64, Arc<AtomicBool>>>>,
     find_save_baseline: Arc<Mutex<Option<slotone_core::discovery::SaveBaseline>>>,
+    auto_backup: Arc<crate::auto_backup::AutoBackupService>,
     proxy: EventLoopProxy<UserEvent>,
 }
 
@@ -177,6 +178,11 @@ pub fn run_gui(
 
     let html = assemble_frontend_html();
 
+    let initial_settings = AppSettings::load(&settings_path);
+    let auto_backup = crate::auto_backup::AutoBackupService::start(
+        vault.clone(),
+        initial_settings.auto_backup_enabled,
+    );
     let ctx = Arc::new(UiContext {
         vault,
         data_root,
@@ -194,6 +200,7 @@ pub fn run_gui(
         initial_nxm: Arc::new(Mutex::new(initial_nxm)),
         op_cancels: Arc::new(Mutex::new(HashMap::new())),
         find_save_baseline: Arc::new(Mutex::new(None)),
+        auto_backup,
         proxy: proxy.clone(),
     });
 
@@ -816,8 +823,29 @@ fn handle_ipc_parsed(msg: &Value, ctx: &UiContext, cancel: &AtomicBool) -> Value
             }
 
             if let Ok(mut lm) = ctx.launch_map.lock() {
-                *lm = new_launch_map;
+                *lm = new_launch_map.clone();
             }
+            let watch_targets: Vec<crate::auto_backup::WatchedSaveTarget> = enriched
+                .iter()
+                .filter(|g| g["hasSave"].as_bool() == Some(true))
+                .filter_map(|g| {
+                    let gid = g["gameId"].as_str()?.to_string();
+                    let exe_name = new_launch_map.get(&gid).and_then(|t| match t {
+                        LaunchTarget::Executable(p) => {
+                            p.file_name().map(|n| n.to_string_lossy().to_string())
+                        }
+                        LaunchTarget::SteamAppId(_) => None,
+                    });
+                    Some(crate::auto_backup::WatchedSaveTarget {
+                        game_id: gid,
+                        game_name: g["gameName"].as_str().unwrap_or("").to_string(),
+                        source_kind: g["sourceKind"].as_str().unwrap_or("custom").to_string(),
+                        save_root: PathBuf::from(g["path"].as_str()?),
+                        exe_name,
+                    })
+                })
+                .collect();
+            ctx.auto_backup.update_targets(watch_targets);
 
             recent_snaps.sort_by(|a, b| {
                 b["createdUtc"]
@@ -1297,10 +1325,15 @@ fn handle_ipc_parsed(msg: &Value, ctx: &UiContext, cancel: &AtomicBool) -> Value
                 "nxmRegistered": is_nxm_handler_registered(),
                 "gameInstallDirs": s.game_install_dirs,
                 "hiddenGames": hidden_games,
+                "autoBackupEnabled": s.auto_backup_enabled,
             }))
         }
         "save_settings" => {
             let mut s = AppSettings::load(&ctx.settings_path);
+            if let Some(on) = msg.get("autoBackupEnabled").and_then(|v| v.as_bool()) {
+                s.auto_backup_enabled = on;
+                ctx.auto_backup.set_enabled(on);
+            }
             if let Some(key) = msg.get("steamgriddbApiKey").and_then(|v| v.as_str()) {
                 let t = key.trim();
                 s.steamgriddb_api_key = if t.is_empty() {

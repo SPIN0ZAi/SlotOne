@@ -1552,6 +1552,7 @@
       const s = await ipc("get_settings");
       document.getElementById("sgdb-key-input").value = s.steamgriddbApiKey || "";
       document.getElementById("nexus-key-input").value = s.nexusApiKey || "";
+      document.getElementById("chk-auto-backup").checked = Boolean(s.autoBackupEnabled);
       const nxmBtn = document.getElementById("btn-toggle-nxm");
       nxmBtn.textContent = s.nxmRegistered ? "Unregister nxm:// Handler" : "Register nxm:// Handler";
       nxmBtn.dataset.registered = s.nxmRegistered ? "1" : "0";
@@ -2022,6 +2023,13 @@
     const warnSuffix = flagged > 0 ? ` (${flagged} need a check — empty or smaller than usual)` : "";
     showToast(`Checked ${list.length} game(s); ${created} new backup(s) saved${warnSuffix}.`);
     await scan(false);
+  });
+
+  document.getElementById("chk-auto-backup").addEventListener("change", async (e) => {
+    try {
+      await ipc("save_settings", { autoBackupEnabled: e.target.checked });
+      showToast(e.target.checked ? "Automatic backup enabled." : "Automatic backup paused.");
+    } catch (err) { showToast(`Settings error: ${err.message}`); }
   });
 
   document.getElementById("btn-add-game-dir").addEventListener("click", async () => {

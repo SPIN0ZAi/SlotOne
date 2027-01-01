@@ -1,4 +1,5 @@
 mod artwork;
+mod auto_backup;
 mod community;
 mod manifest_sync;
 mod nxm;
