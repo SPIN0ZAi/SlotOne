@@ -4,6 +4,10 @@ All notable changes to SlotOne are documented here.
 
 ## Unreleased
 
+### Added (Roadmap v2 — Phase 3: Find Every Save)
+- **Windows Registry Saves & "Find My Save" (PR #33):** Added `GameDefinition.registry_keys` parsing for Ludusavi `registry:` blocks and `export_registry_save_to_file()` (`HKCU\Software\...`); added `capture_save_baseline()` / `diff_save_baseline()` + `find_save_start` / `find_save_diff` IPC + `#find-save-dialog` UI for 1-click tracking of newly modified game save folders.
+- **Automatic Ludusavi Manifest Cache, OneDrive Redirection & Store/Emu Discovery (PRs #30, #31, #32):** Added `manifest_sync.rs` (24h cached Ludusavi manifest with offline fallback and Ludusavi + PCGamingWiki credits in Settings), `resolve_windows_documents_from()` (OneDrive Known Folder Move), `winLocalLow`, `is_unsafe_save_root()` pre-stat guard, `discover_store_and_emu_saves()` (GOG, EA, Battle.net, Xbox WGS, Goldberg/GSE/EMPRESS/CODEX/RUNE/OnlineFix/SKIDROW), and the 30-game Phase 3 gate test.
+
 ### Added (Roadmap v2 — Phase 2: UI Overhaul & Motion)
 - **Design Tokens, Bundled Fonts & Modular JS (PRs #26, #27):** Extracted CSS custom properties into `app/static/tokens.css`, split pure JS helpers into `app/static/modules/{ipc,format,health,blocks}.js`, added `scripts/preview.mjs` for headless dark/light browser previews, embedded open-licence `Bricolage Grotesque` & `Atkinson Hyperlegible Next` `.woff2` fonts under CSP, switched non-floating panels to flat solid surfaces with `4px`/`8px`/`16px` corner tokens, and removed endlessly rotating statistics rings.
 - **Home Safety Summary, Memory Card Blocks & 300-Game Grid (PRs #28, #29):** Added `#safety-summary` ("All N games protected" / "N games need you" + **Fix now**) at the top of Home, per-backup Memory Card blocks (`renderMemoryBlocks` + `MemoryBlockSummary`), `content-visibility: auto` + chunked `requestAnimationFrame` rendering for 300+ game libraries, arrow-key grid navigation, `blockDropIn` (350ms) and single-shot `dangerPulse` (200ms) animations honoring `prefers-reduced-motion`.

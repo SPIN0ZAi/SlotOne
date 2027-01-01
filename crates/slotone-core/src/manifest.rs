@@ -24,6 +24,9 @@ pub struct GameDefinition {
     pub external_id: Option<String>,
     /// Candidate save directories or template paths.
     pub paths: Vec<String>,
+    /// Optional Windows registry key paths (e.g. `HKEY_CURRENT_USER/Software/...`).
+    #[serde(default)]
+    pub registry_keys: Vec<String>,
     /// Optional user notes attached to the game entry.
     #[serde(default)]
     pub note: Option<String>,
@@ -94,25 +97,33 @@ pub fn parse_ludusavi_manifest_yaml(
     let mut results = Vec::new();
     let mut current_game: Option<String> = None;
     let mut in_files = false;
+    let mut in_registry = false;
     let mut current_path: Option<String> = None;
     let mut current_paths: Vec<String> = Vec::new();
+    let mut current_registry_keys: Vec<String> = Vec::new();
     let mut path_os_ok = true;
     let mut path_store_ok = true;
     let mut in_when = false;
     let mut path_store_tag: Option<String> = None;
     let mut accepted_store_tag: Option<String> = None;
 
-    let flush_path = |cur_path: &mut Option<String>,
-                      ok_os: &mut bool,
-                      ok_store: &mut bool,
-                      cur_store: &mut Option<String>,
-                      accepted_store: &mut Option<String>,
-                      paths: &mut Vec<String>| {
-        if let Some(p) = cur_path.take()
+    let flush_entry = |cur_entry: &mut Option<String>,
+                       ok_os: &mut bool,
+                       ok_store: &mut bool,
+                       cur_store: &mut Option<String>,
+                       accepted_store: &mut Option<String>,
+                       is_reg: bool,
+                       paths: &mut Vec<String>,
+                       reg_keys: &mut Vec<String>| {
+        if let Some(p) = cur_entry.take()
             && *ok_os
             && *ok_store
         {
-            paths.push(p);
+            if is_reg {
+                reg_keys.push(p);
+            } else {
+                paths.push(p);
+            }
             if accepted_store.is_none() {
                 *accepted_store = cur_store.take();
             }
@@ -123,16 +134,27 @@ pub fn parse_ludusavi_manifest_yaml(
     };
 
     let flush_game = |cur_game: &mut Option<String>,
-                      cur_path: &mut Option<String>,
+                      cur_entry: &mut Option<String>,
                       ok_os: &mut bool,
                       ok_store: &mut bool,
                       cur_store: &mut Option<String>,
                       accepted_store: &mut Option<String>,
+                      is_reg: bool,
                       paths: &mut Vec<String>,
+                      reg_keys: &mut Vec<String>,
                       out: &mut Vec<GameDefinition>| {
-        flush_path(cur_path, ok_os, ok_store, cur_store, accepted_store, paths);
+        flush_entry(
+            cur_entry,
+            ok_os,
+            ok_store,
+            cur_store,
+            accepted_store,
+            is_reg,
+            paths,
+            reg_keys,
+        );
         if let Some(name) = cur_game.take()
-            && !paths.is_empty()
+            && (!paths.is_empty() || !reg_keys.is_empty())
         {
             out.push(GameDefinition {
                 id: format!("manifest-{}", slugify_id(&name)),
@@ -142,10 +164,12 @@ pub fn parse_ludusavi_manifest_yaml(
                     .unwrap_or_else(|| "manifest".to_string()),
                 external_id: None,
                 paths: std::mem::take(paths),
+                registry_keys: std::mem::take(reg_keys),
                 note: None,
             });
         } else {
             paths.clear();
+            reg_keys.clear();
             accepted_store.take();
         }
     };
@@ -165,38 +189,46 @@ pub fn parse_ludusavi_manifest_yaml(
                 &mut path_store_ok,
                 &mut path_store_tag,
                 &mut accepted_store_tag,
+                in_registry,
                 &mut current_paths,
+                &mut current_registry_keys,
                 &mut results,
             );
             let name = unquote_yaml(trimmed.trim_end_matches(':'));
             current_game = Some(name);
             in_files = false;
+            in_registry = false;
             in_when = false;
             continue;
         }
 
         if indent == 2 {
-            flush_path(
+            flush_entry(
                 &mut current_path,
                 &mut path_os_ok,
                 &mut path_store_ok,
                 &mut path_store_tag,
                 &mut accepted_store_tag,
+                in_registry,
                 &mut current_paths,
+                &mut current_registry_keys,
             );
             in_files = trimmed == "files:";
+            in_registry = trimmed == "registry:";
             in_when = false;
             continue;
         }
 
-        if in_files && indent == 4 && trimmed.ends_with(':') {
-            flush_path(
+        if (in_files || in_registry) && indent == 4 && trimmed.ends_with(':') {
+            flush_entry(
                 &mut current_path,
                 &mut path_os_ok,
                 &mut path_store_ok,
                 &mut path_store_tag,
                 &mut accepted_store_tag,
+                in_registry,
                 &mut current_paths,
+                &mut current_registry_keys,
             );
             let p = unquote_yaml(trimmed.trim_end_matches(':'));
             current_path = Some(p);
@@ -204,12 +236,12 @@ pub fn parse_ludusavi_manifest_yaml(
             continue;
         }
 
-        if in_files && indent == 6 {
+        if (in_files || in_registry) && indent == 6 {
             in_when = trimmed == "when:";
             continue;
         }
 
-        if in_files && in_when && indent >= 8 {
+        if (in_files || in_registry) && in_when && indent >= 8 {
             let item = trimmed.trim_start_matches("- ").trim();
             if let Some(val) = item.strip_prefix("os:") {
                 let os_name = unquote_yaml(val.trim()).to_ascii_lowercase();
@@ -238,7 +270,9 @@ pub fn parse_ludusavi_manifest_yaml(
         &mut path_store_ok,
         &mut path_store_tag,
         &mut accepted_store_tag,
+        in_registry,
         &mut current_paths,
+        &mut current_registry_keys,
         &mut results,
     );
 

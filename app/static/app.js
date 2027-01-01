@@ -1877,6 +1877,63 @@
     await runRestoreAction(selectedGame, null, "restore_and_play", false);
   });
 
+  document.getElementById("btn-find-my-save").addEventListener("click", () => {
+    document.getElementById("find-save-status").classList.add("hidden");
+    document.getElementById("find-save-results").replaceChildren();
+    document.getElementById("btn-find-save-diff").disabled = true;
+    document.getElementById("find-save-dialog").showModal();
+  });
+  document.getElementById("btn-find-save-close").addEventListener("click", () => {
+    document.getElementById("find-save-dialog").close();
+  });
+  document.getElementById("btn-find-save-start").addEventListener("click", async () => {
+    const st = document.getElementById("find-save-status");
+    try {
+      const r = await ipc("find_save_start");
+      st.textContent = `Baseline captured (${r.baselineFiles} files). Now save your game, then click Check Changes.`;
+      st.classList.remove("hidden");
+      document.getElementById("btn-find-save-diff").disabled = false;
+    } catch (err) {
+      st.textContent = `Baseline error: ${err.message}`;
+      st.classList.remove("hidden");
+    }
+  });
+  document.getElementById("btn-find-save-diff").addEventListener("click", async () => {
+    const st = document.getElementById("find-save-status");
+    const list = document.getElementById("find-save-results");
+    list.replaceChildren();
+    try {
+      const r = await ipc("find_save_diff");
+      const cands = r.candidates || [];
+      if (!cands.length) {
+        st.textContent = "No changed save folders detected yet. Make sure you saved in game first.";
+        st.classList.remove("hidden");
+        return;
+      }
+      st.textContent = `Found ${cands.length} changed folder(s):`;
+      st.classList.remove("hidden");
+      for (const c of cands) {
+        const row = el("div", "rescue-row");
+        const label = el("span", null, `${c.suggestedName} (${c.changedFiles} file(s), ${formatBytes(c.totalBytes)})`);
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn-coral btn-compact";
+        btn.textContent = "Track Save";
+        btn.addEventListener("click", async () => {
+          await ipc("add_custom", { name: c.suggestedName, sourceKind: "custom", path: c.folderPath });
+          document.getElementById("find-save-dialog").close();
+          showToast(`Tracking ${c.suggestedName}!`);
+          await scan(false);
+        });
+        row.append(label, btn);
+        list.appendChild(row);
+      }
+    } catch (err) {
+      st.textContent = `Diff error: ${err.message}`;
+      st.classList.remove("hidden");
+    }
+  });
+
   document.getElementById("btn-close-drawer").addEventListener("click", closeDrawer);
   document.getElementById("drawer-backdrop").addEventListener("click", closeDrawer);
   document.getElementById("btn-drawer-play").addEventListener("click", async () => {
