@@ -20,7 +20,7 @@ Phase 1 of the old roadmap is in (PRs #8 to #18). Checked independently on Linux
 - [x] "Restore" and "Load & Play" default to the last **healthy** backup and confirm before using a flagged one.
 - [x] Restore swaps folders. On Windows, test with the game running and with a locked file, and say "Close the game first".
 - [x] A junction save folder survives restore (Windows test).
-- [ ] One tampered manifest stops the whole sync. Skip and report that game, continue the rest.
+- [x] One tampered manifest stops the whole sync. Skip and report that game, continue the rest.
 - [ ] Run each fuzz target and record how long it ran.
 
 **Gate:** the above pass on Windows.

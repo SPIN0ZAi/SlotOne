@@ -799,11 +799,14 @@ fn sync_rejects_tampered_remote_ids_and_hashes() {
     )
     .unwrap();
 
-    assert!(sync_vaults(&local, &remote).is_err());
+    let r1 = sync_vaults(&local, &remote).unwrap();
+    assert_eq!(r1.skipped_games.len(), 1);
+    assert_eq!(r1.skipped_games[0].game_id, "legit-game");
+    assert_eq!(r1.pulled_snapshots, 0);
     assert!(!tmp.path().join("escaped_game/pwned.json").exists());
     assert!(!local.snapshots_dir().join("legit-game").exists());
 
-    // 2. Traversal in JSON `id` or filename mismatch must be rejected
+    // 2. Traversal in JSON `id` or filename mismatch must be skipped & reported
     fs::write(
         remote_snap_dir.join("pwned.json"),
         base_snap(
@@ -815,9 +818,12 @@ fn sync_rejects_tampered_remote_ids_and_hashes() {
         .to_string(),
     )
     .unwrap();
-    assert!(sync_vaults(&local, &remote).is_err());
+    let r2 = sync_vaults(&local, &remote).unwrap();
+    assert_eq!(r2.skipped_games.len(), 1);
+    assert_eq!(r2.skipped_games[0].game_id, "legit-game");
+    assert_eq!(r2.pulled_snapshots, 0);
 
-    // 3. Invalid file entry `sha256` or `rel_path` must be rejected
+    // 3. Invalid file entry `sha256` or `rel_path` must be skipped & reported
     fs::write(
         remote_snap_dir.join("pwned.json"),
         base_snap(
@@ -834,7 +840,10 @@ fn sync_rejects_tampered_remote_ids_and_hashes() {
         .to_string(),
     )
     .unwrap();
-    assert!(sync_vaults(&local, &remote).is_err());
+    let r3 = sync_vaults(&local, &remote).unwrap();
+    assert_eq!(r3.skipped_games.len(), 1);
+    assert_eq!(r3.skipped_games[0].game_id, "legit-game");
+    assert_eq!(r3.pulled_snapshots, 0);
 
     fs::write(
         remote_snap_dir.join("pwned.json"),
@@ -852,7 +861,10 @@ fn sync_rejects_tampered_remote_ids_and_hashes() {
         .to_string(),
     )
     .unwrap();
-    assert!(sync_vaults(&local, &remote).is_err());
+    let r4 = sync_vaults(&local, &remote).unwrap();
+    assert_eq!(r4.skipped_games.len(), 1);
+    assert_eq!(r4.skipped_games[0].game_id, "legit-game");
+    assert_eq!(r4.pulled_snapshots, 0);
 
     // 4. Invalid blob filename in remote `blobs/` must be rejected before copying
     fs::remove_dir_all(remote.snapshots_dir()).unwrap();
@@ -1688,4 +1700,84 @@ fn junction_save_folder_survives_restore() {
         b"junction-v1"
     );
     assert!(!real_target.join("stale.sav").exists());
+}
+
+/// Phase 1 Item 5: A tampered manifest for one game must skip and report that game
+/// instead of aborting `sync_vaults` for all other healthy games.
+#[test]
+fn sync_skips_tampered_game_and_continues_healthy_games() {
+    let tmp = tempdir().unwrap();
+    let local = Vault::open(tmp.path().join("local_vault")).unwrap();
+    let remote = Vault::open(tmp.path().join("remote_vault")).unwrap();
+
+    // Healthy remote game to pull
+    let remote_save = tmp.path().join("remote_save");
+    fs::create_dir_all(&remote_save).unwrap();
+    fs::write(remote_save.join("slot0.sav"), b"remote-healthy-save").unwrap();
+    create_snapshot(
+        &remote,
+        "healthy-remote",
+        "Healthy Remote",
+        "custom",
+        &remote_save,
+        None,
+        false,
+    )
+    .unwrap();
+
+    // Healthy local game to push
+    let local_save = tmp.path().join("local_save");
+    fs::create_dir_all(&local_save).unwrap();
+    fs::write(local_save.join("slot0.sav"), b"local-healthy-save").unwrap();
+    create_snapshot(
+        &local,
+        "healthy-local",
+        "Healthy Local",
+        "custom",
+        &local_save,
+        None,
+        false,
+    )
+    .unwrap();
+
+    // Tampered manifest in a third game on remote
+    let bad_dir = remote.snapshots_dir().join("bad-game");
+    fs::create_dir_all(&bad_dir).unwrap();
+    let valid_sha = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    fs::write(
+        bad_dir.join("pwned.json"),
+        serde_json::json!({
+            "id": "pwned",
+            "game_id": "../../../escaped_game",
+            "game_name": "Bad Game",
+            "source_kind": "custom",
+            "source_root": "C:\\Saves\\Bad",
+            "created_unix": 1_700_000_000u64,
+            "created_utc": "2023-11-14T22:13:20Z",
+            "device": "EVIL",
+            "note": null,
+            "pinned": false,
+            "parent_snapshot_id": null,
+            "file_count": 0,
+            "total_bytes": 0,
+            "stored_blob_bytes": 0,
+            "files": [],
+            "tree_hash": valid_sha
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let rep = sync_vaults(&local, &remote).unwrap();
+    assert_eq!(rep.skipped_games.len(), 1);
+    assert_eq!(rep.skipped_games[0].game_id, "bad-game");
+    assert!(!rep.skipped_games[0].reason.is_empty());
+
+    // Both healthy games still synced!
+    assert_eq!(local.list_snapshots("healthy-remote").unwrap().len(), 1);
+    assert_eq!(remote.list_snapshots("healthy-local").unwrap().len(), 1);
+
+    // Tampered game was never written to local or outside the sandbox
+    assert!(!local.snapshots_dir().join("bad-game").exists());
+    assert!(!tmp.path().join("escaped_game/pwned.json").exists());
 }

@@ -2093,7 +2093,11 @@
       const picked = await ipc("pick_folder"); if (!picked.path) return;
       const res = await ipc("sync_folder", { path: picked.path });
       const r = res.report;
-      out.textContent = `Synced with ${picked.path} — pushed ${r.pushed_snapshots} snap(s)/${r.pushed_blobs} blob(s), pulled ${r.pulled_snapshots} snap(s)/${r.pulled_blobs} blob(s), ${r.conflicts.length} conflict(s).`;
+      const skipped = Array.isArray(r.skipped_games) ? r.skipped_games : [];
+      const skipWarn = skipped.length
+        ? ` Skipped ${skipped.length} game(s) with invalid manifests (${skipped.map((s) => s.game_id).join(", ")}).`
+        : "";
+      out.textContent = `Synced with ${picked.path} — pushed ${r.pushed_snapshots} snap(s)/${r.pushed_blobs} blob(s), pulled ${r.pulled_snapshots} snap(s)/${r.pulled_blobs} blob(s), ${r.conflicts.length} conflict(s).${skipWarn}`;
       out.classList.remove("hidden"); await scan(false);
     } catch (err) { out.textContent = `Sync error: ${err.message}`; out.classList.remove("hidden"); }
   });

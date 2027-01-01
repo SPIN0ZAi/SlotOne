@@ -481,18 +481,22 @@ fn run_cli(args: &[String]) -> Result<(), String> {
                 );
             } else {
                 println!(
-                    "Sync complete: pushed {} snap(s)/{} blob(s), pulled {} snap(s)/{} blob(s), {} conflict(s).",
+                    "Sync complete: pushed {} snap(s)/{} blob(s), pulled {} snap(s)/{} blob(s), {} conflict(s), {} skipped.",
                     rep.pushed_snapshots,
                     rep.pushed_blobs,
                     rep.pulled_snapshots,
                     rep.pulled_blobs,
-                    rep.conflicts.len()
+                    rep.conflicts.len(),
+                    rep.skipped_games.len()
                 );
                 for c in &rep.conflicts {
                     println!(
                         "  CONFLICT [{}]: local={} vs remote={} ({})",
                         c.game_id, c.local_head_id, c.remote_head_id, c.reason
                     );
+                }
+                for s in &rep.skipped_games {
+                    println!("  SKIPPED [{}]: {}", s.game_id, s.reason);
                 }
             }
             Ok(())
