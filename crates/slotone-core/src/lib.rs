@@ -40,4 +40,7 @@ pub use store::{
     CleanReport, DeletionTombstone, FileEntry, RetentionPolicy, SnapshotMeta, Vault, VaultConfig,
     VerifyReport,
 };
-pub use sync::{SyncConflict, SyncReport, SyncSkippedGame, sync_vaults, sync_vaults_cancellable};
+pub use sync::{
+    FolderRemote, SyncConflict, SyncRemote, SyncReport, SyncSkippedGame, sync_vault_with_remote,
+    sync_vault_with_remote_cancellable, sync_vaults, sync_vaults_cancellable,
+};

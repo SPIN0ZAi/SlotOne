@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Write;
@@ -39,6 +40,129 @@ pub struct SyncReport {
     pub skipped_games: Vec<SyncSkippedGame>,
 }
 
+/// Transport abstraction for bidirectional vault sync (local/shared folder, Google Drive, etc.).
+///
+/// Implementations are responsible for verifying blob SHA-256 hashes on download (treating all
+/// remote bytes as untrusted/hostile) and persisting blobs before snapshot manifests.
+pub trait SyncRemote {
+    /// Acquire any locks needed alongside the local vault for the duration of the sync.
+    fn lock_with_local(&self, local: &Vault) -> Result<Box<dyn Any>>;
+
+    /// Return all validated blob SHA-256 hashes currently stored on the remote.
+    fn list_blobs(&self) -> Result<BTreeSet<String>>;
+
+    /// Load all per-game deletion tombstones from the remote.
+    fn load_all_tombstones(&self) -> Result<BTreeMap<String, BTreeMap<String, DeletionTombstone>>>;
+
+    /// List all game IDs present on the remote.
+    fn list_game_ids(&self) -> Result<Vec<String>>;
+
+    /// List all snapshot manifests for `game_id` on the remote.
+    fn list_snapshots(&self, game_id: &str) -> Result<Vec<SnapshotMeta>>;
+
+    /// Merge deletion tombstones for `game_id` into the remote.
+    fn merge_game_tombstones(
+        &self,
+        game_id: &str,
+        entries: &BTreeMap<String, DeletionTombstone>,
+    ) -> Result<()>;
+
+    /// Remove a tombstoned unpinned snapshot manifest from the remote.
+    fn remove_snapshot(&self, game_id: &str, snapshot_id: &str) -> Result<()>;
+
+    /// Reclaim unreferenced blobs on the remote when tombstoned snapshots were pruned.
+    fn gc_unreferenced_blobs(
+        &self,
+        live: &BTreeSet<String>,
+        candidates: Option<&BTreeSet<String>>,
+    ) -> Result<()>;
+
+    /// Upload a zstd-compressed blob at `local_blob_path` (with `sha256` content hash) to the remote.
+    fn upload_blob(&self, sha256: &str, local_blob_path: &Path) -> Result<()>;
+
+    /// Download blob `sha256` from the remote into `local_dest_path`, verifying its SHA-256 hash
+    /// before moving it into place.
+    fn download_blob(&self, sha256: &str, local_dest_path: &Path) -> Result<()>;
+
+    /// Write or update a snapshot manifest on the remote (always called after blobs are uploaded).
+    fn write_snapshot(&self, snap: &SnapshotMeta) -> Result<()>;
+}
+
+/// [`SyncRemote`] backed by a local or shared filesystem [`Vault`] (Syncthing, OneDrive, SMB, USB).
+pub struct FolderRemote<'a> {
+    pub vault: &'a Vault,
+}
+
+impl<'a> FolderRemote<'a> {
+    pub fn new(vault: &'a Vault) -> Self {
+        Self { vault }
+    }
+}
+
+impl SyncRemote for FolderRemote<'_> {
+    fn lock_with_local(&self, local: &Vault) -> Result<Box<dyn Any>> {
+        Ok(Box::new(Vault::lock_two(local, self.vault)?))
+    }
+
+    fn list_blobs(&self) -> Result<BTreeSet<String>> {
+        Ok(self
+            .vault
+            .validated_blob_index()?
+            .into_keys()
+            .collect::<BTreeSet<_>>())
+    }
+
+    fn load_all_tombstones(&self) -> Result<BTreeMap<String, BTreeMap<String, DeletionTombstone>>> {
+        self.vault.load_all_tombstones()
+    }
+
+    fn list_game_ids(&self) -> Result<Vec<String>> {
+        self.vault.list_game_ids()
+    }
+
+    fn list_snapshots(&self, game_id: &str) -> Result<Vec<SnapshotMeta>> {
+        self.vault.list_snapshots(game_id)
+    }
+
+    fn merge_game_tombstones(
+        &self,
+        game_id: &str,
+        entries: &BTreeMap<String, DeletionTombstone>,
+    ) -> Result<()> {
+        self.vault.merge_game_tombstones(game_id, entries)?;
+        Ok(())
+    }
+
+    fn remove_snapshot(&self, game_id: &str, snapshot_id: &str) -> Result<()> {
+        self.vault.remove_snapshot_file(game_id, snapshot_id)?;
+        Ok(())
+    }
+
+    fn gc_unreferenced_blobs(
+        &self,
+        live: &BTreeSet<String>,
+        candidates: Option<&BTreeSet<String>>,
+    ) -> Result<()> {
+        self.vault.gc_unreferenced_blobs(live, candidates)?;
+        Ok(())
+    }
+
+    fn upload_blob(&self, sha256: &str, local_blob_path: &Path) -> Result<()> {
+        let dest = self.vault.try_blob_path(sha256)?;
+        copy_and_verify_blob(local_blob_path, &dest, sha256)
+    }
+
+    fn download_blob(&self, sha256: &str, local_dest_path: &Path) -> Result<()> {
+        let src = self.vault.try_blob_path(sha256)?;
+        copy_and_verify_blob(&src, local_dest_path, sha256)
+    }
+
+    fn write_snapshot(&self, snap: &SnapshotMeta) -> Result<()> {
+        self.vault.write_snapshot(snap)?;
+        Ok(())
+    }
+}
+
 /// Pure-Rust, conflict-safe bidirectional vault sync over any shared folder
 /// (Syncthing, OneDrive, Google Drive, Dropbox, LAN SMB/NFS share, USB drive).
 ///
@@ -64,10 +188,24 @@ pub fn sync_vaults_cancellable(
     remote: &Vault,
     cancel: &AtomicBool,
 ) -> Result<SyncReport> {
+    sync_vault_with_remote_cancellable(local, &FolderRemote::new(remote), cancel)
+}
+
+/// Bidirectional vault sync against any [`SyncRemote`] implementation.
+pub fn sync_vault_with_remote(local: &Vault, remote: &dyn SyncRemote) -> Result<SyncReport> {
+    sync_vault_with_remote_cancellable(local, remote, &AtomicBool::new(false))
+}
+
+/// Cancellable bidirectional vault sync against any [`SyncRemote`] implementation.
+pub fn sync_vault_with_remote_cancellable(
+    local: &Vault,
+    remote: &dyn SyncRemote,
+    cancel: &AtomicBool,
+) -> Result<SyncReport> {
     if cancel.load(Ordering::Relaxed) {
         return Err(SlotOneError::Cancelled);
     }
-    let _locks = Vault::lock_two(local, remote)?;
+    let _locks = remote.lock_with_local(local)?;
     let mut pushed_blobs = 0usize;
     let mut pulled_blobs = 0usize;
     let mut pushed_snapshots = 0usize;
@@ -77,7 +215,7 @@ pub fn sync_vaults_cancellable(
 
     // 1. Validate and load all snapshot manifests, tombstones & blob indexes BEFORE writing a single byte!
     let mut local_blobs = local.validated_blob_index()?;
-    let mut remote_blobs = remote.validated_blob_index()?;
+    let mut remote_blobs = remote.list_blobs()?;
     let local_tombstones = local.load_all_tombstones()?;
     let remote_tombstones = remote.load_all_tombstones()?;
 
@@ -166,8 +304,14 @@ pub fn sync_vaults_cancellable(
     let mut remote_deleted_candidates: BTreeSet<String> = BTreeSet::new();
     for (gid, (l_snaps, r_snaps)) in &mut per_game {
         if let Some(tomb_map) = merged_tombstones.get(gid) {
-            prune_tombstoned_snaps(local, gid, l_snaps, tomb_map, &mut local_deleted_candidates)?;
-            prune_tombstoned_snaps(
+            prune_tombstoned_local_snaps(
+                local,
+                gid,
+                l_snaps,
+                tomb_map,
+                &mut local_deleted_candidates,
+            )?;
+            prune_tombstoned_remote_snaps(
                 remote,
                 gid,
                 r_snaps,
@@ -185,7 +329,7 @@ pub fn sync_vaults_cancellable(
     if !remote_deleted_candidates.is_empty() {
         let live = collect_live_blobs(per_game.values().map(|(_, r)| r.as_slice()));
         remote.gc_unreferenced_blobs(&live, Some(&remote_deleted_candidates))?;
-        remote_blobs = remote.validated_blob_index()?;
+        remote_blobs = remote.list_blobs()?;
     }
 
     // 3. Determine live/transferable snapshots (tombstoned snapshots are never resurrected)
@@ -219,11 +363,10 @@ pub fn sync_vaults_cancellable(
         if cancel.load(Ordering::Relaxed) {
             return Err(SlotOneError::Cancelled);
         }
-        if !remote_blobs.contains_key(sha)
+        if !remote_blobs.contains(sha)
             && let Some(src) = local_blobs.get(sha)
         {
-            let dest = remote.try_blob_path(sha)?;
-            copy_and_verify_blob(src, &dest, sha)?;
+            remote.upload_blob(sha, src)?;
             pushed_blobs += 1;
         }
     }
@@ -231,11 +374,9 @@ pub fn sync_vaults_cancellable(
         if cancel.load(Ordering::Relaxed) {
             return Err(SlotOneError::Cancelled);
         }
-        if !local_blobs.contains_key(sha)
-            && let Some(src) = remote_blobs.get(sha)
-        {
+        if !local_blobs.contains_key(sha) && remote_blobs.contains(sha) {
             let dest = local.try_blob_path(sha)?;
-            copy_and_verify_blob(src, &dest, sha)?;
+            remote.download_blob(sha, &dest)?;
             pulled_blobs += 1;
         }
     }
@@ -304,7 +445,7 @@ pub fn sync_vaults_cancellable(
     })
 }
 
-fn prune_tombstoned_snaps(
+fn prune_tombstoned_local_snaps(
     vault: &Vault,
     game_id: &str,
     snaps: &mut Vec<SnapshotMeta>,
@@ -315,6 +456,28 @@ fn prune_tombstoned_snaps(
     for snap in snaps.drain(..) {
         if tombstones.contains_key(&snap.id) && !snap.pinned {
             vault.remove_snapshot_file(game_id, &snap.id)?;
+            for f in &snap.files {
+                deleted_blob_candidates.insert(f.sha256.clone());
+            }
+        } else {
+            kept.push(snap);
+        }
+    }
+    *snaps = kept;
+    Ok(())
+}
+
+fn prune_tombstoned_remote_snaps(
+    remote: &dyn SyncRemote,
+    game_id: &str,
+    snaps: &mut Vec<SnapshotMeta>,
+    tombstones: &BTreeMap<String, DeletionTombstone>,
+    deleted_blob_candidates: &mut BTreeSet<String>,
+) -> Result<()> {
+    let mut kept = Vec::with_capacity(snaps.len());
+    for snap in snaps.drain(..) {
+        if tombstones.contains_key(&snap.id) && !snap.pinned {
+            remote.remove_snapshot(game_id, &snap.id)?;
             for f in &snap.files {
                 deleted_blob_candidates.insert(f.sha256.clone());
             }
@@ -403,6 +566,12 @@ fn merge_annotations(
     (l_out, r_out, l_changed, r_changed)
 }
 
+/// Verify a downloaded or staged zstd blob against `expected_sha256` and atomically install it
+/// to `dest`. Treats `src` as untrusted/hostile bytes.
+pub fn verify_and_install_blob(src: &Path, dest: &Path, expected_sha256: &str) -> Result<()> {
+    copy_and_verify_blob(src, dest, expected_sha256)
+}
+
 fn copy_and_verify_blob(src: &Path, dest: &Path, expected_sha256: &str) -> Result<()> {
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
@@ -427,4 +596,194 @@ fn copy_and_verify_blob(src: &Path, dest: &Path, expected_sha256: &str) -> Resul
         return Err(e);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::snapshot::create_snapshot;
+    use std::cell::RefCell;
+
+    struct MemoryRemote {
+        blobs: RefCell<BTreeMap<String, Vec<u8>>>,
+        snaps: RefCell<BTreeMap<String, Vec<SnapshotMeta>>>,
+        tombstones: RefCell<BTreeMap<String, BTreeMap<String, DeletionTombstone>>>,
+        ops: RefCell<Vec<String>>,
+        corrupt_download: bool,
+    }
+
+    impl MemoryRemote {
+        fn new(corrupt_download: bool) -> Self {
+            Self {
+                blobs: RefCell::new(BTreeMap::new()),
+                snaps: RefCell::new(BTreeMap::new()),
+                tombstones: RefCell::new(BTreeMap::new()),
+                ops: RefCell::new(Vec::new()),
+                corrupt_download,
+            }
+        }
+    }
+
+    impl SyncRemote for MemoryRemote {
+        fn lock_with_local(&self, local: &Vault) -> Result<Box<dyn Any>> {
+            Ok(Box::new(local.lock_exclusive()?))
+        }
+
+        fn list_blobs(&self) -> Result<BTreeSet<String>> {
+            Ok(self.blobs.borrow().keys().cloned().collect())
+        }
+
+        fn load_all_tombstones(
+            &self,
+        ) -> Result<BTreeMap<String, BTreeMap<String, DeletionTombstone>>> {
+            Ok(self.tombstones.borrow().clone())
+        }
+
+        fn list_game_ids(&self) -> Result<Vec<String>> {
+            Ok(self.snaps.borrow().keys().cloned().collect())
+        }
+
+        fn list_snapshots(&self, game_id: &str) -> Result<Vec<SnapshotMeta>> {
+            Ok(self
+                .snaps
+                .borrow()
+                .get(game_id)
+                .cloned()
+                .unwrap_or_default())
+        }
+
+        fn merge_game_tombstones(
+            &self,
+            game_id: &str,
+            entries: &BTreeMap<String, DeletionTombstone>,
+        ) -> Result<()> {
+            let mut map = self.tombstones.borrow_mut();
+            let target = map.entry(game_id.to_string()).or_default();
+            for (k, v) in entries {
+                target.insert(k.clone(), v.clone());
+            }
+            Ok(())
+        }
+
+        fn remove_snapshot(&self, game_id: &str, snapshot_id: &str) -> Result<()> {
+            if let Some(list) = self.snaps.borrow_mut().get_mut(game_id) {
+                list.retain(|s| s.id != snapshot_id);
+            }
+            Ok(())
+        }
+
+        fn gc_unreferenced_blobs(
+            &self,
+            live: &BTreeSet<String>,
+            candidates: Option<&BTreeSet<String>>,
+        ) -> Result<()> {
+            self.blobs.borrow_mut().retain(|sha, _| {
+                if live.contains(sha) {
+                    return true;
+                }
+                candidates.is_some_and(|c| !c.contains(sha))
+            });
+            Ok(())
+        }
+
+        fn upload_blob(&self, sha256: &str, local_blob_path: &Path) -> Result<()> {
+            self.ops.borrow_mut().push(format!("upload_blob:{sha256}"));
+            let bytes = fs::read(local_blob_path).map_err(|e| io_err(local_blob_path, e))?;
+            self.blobs.borrow_mut().insert(sha256.to_string(), bytes);
+            Ok(())
+        }
+
+        fn download_blob(&self, sha256: &str, local_dest_path: &Path) -> Result<()> {
+            self.ops
+                .borrow_mut()
+                .push(format!("download_blob:{sha256}"));
+            let bytes = self
+                .blobs
+                .borrow()
+                .get(sha256)
+                .cloned()
+                .ok_or_else(|| SlotOneError::CorruptVault("missing remote blob".into()))?;
+            let tmp = unique_temp_path(local_dest_path, "dl.tmp");
+            if let Some(parent) = tmp.parent() {
+                fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
+            }
+            if self.corrupt_download {
+                fs::write(&tmp, b"tampered-hostile-bytes").map_err(|e| io_err(&tmp, e))?;
+            } else {
+                fs::write(&tmp, &bytes).map_err(|e| io_err(&tmp, e))?;
+            }
+            let res = verify_and_install_blob(&tmp, local_dest_path, sha256);
+            let _ = fs::remove_file(&tmp);
+            res
+        }
+
+        fn write_snapshot(&self, snap: &SnapshotMeta) -> Result<()> {
+            self.ops
+                .borrow_mut()
+                .push(format!("write_snapshot:{}", snap.id));
+            let mut map = self.snaps.borrow_mut();
+            let list = map.entry(snap.game_id.clone()).or_default();
+            if let Some(existing) = list.iter_mut().find(|s| s.id == snap.id) {
+                *existing = snap.clone();
+            } else {
+                list.push(snap.clone());
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn sync_remote_uploads_blobs_before_manifests_and_rejects_hostile_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let save_a = dir.path().join("save_a");
+        fs::create_dir_all(&save_a).unwrap();
+        fs::write(save_a.join("slot1.dat"), b"hero-level-50").unwrap();
+
+        let vault_a = Vault::open(dir.path().join("vault_a")).unwrap();
+        create_snapshot(
+            &vault_a,
+            "elden-ring",
+            "Elden Ring",
+            "custom",
+            &save_a,
+            None,
+            false,
+        )
+        .unwrap();
+
+        let remote = MemoryRemote::new(false);
+        let r1 = sync_vault_with_remote(&vault_a, &remote).unwrap();
+        assert_eq!(r1.pushed_snapshots, 1);
+        assert_eq!(r1.pushed_blobs, 1);
+
+        let ops = remote.ops.borrow();
+        let blob_idx = ops
+            .iter()
+            .position(|o| o.starts_with("upload_blob:"))
+            .unwrap();
+        let snap_idx = ops
+            .iter()
+            .position(|o| o.starts_with("write_snapshot:"))
+            .unwrap();
+        assert!(
+            blob_idx < snap_idx,
+            "blobs must be uploaded before manifests"
+        );
+        drop(ops);
+
+        // Second vault pulls cleanly
+        let vault_b = Vault::open(dir.path().join("vault_b")).unwrap();
+        let r2 = sync_vault_with_remote(&vault_b, &remote).unwrap();
+        assert_eq!(r2.pulled_snapshots, 1);
+        assert_eq!(r2.pulled_blobs, 1);
+
+        // Hostile/corrupt remote bytes must fail verification and never land in vault_c
+        let vault_c = Vault::open(dir.path().join("vault_c")).unwrap();
+        let hostile = MemoryRemote::new(true);
+        *hostile.blobs.borrow_mut() = remote.blobs.borrow().clone();
+        *hostile.snaps.borrow_mut() = remote.snaps.borrow().clone();
+        let err = sync_vault_with_remote(&vault_c, &hostile).unwrap_err();
+        assert!(matches!(err, SlotOneError::CorruptVault(_)));
+        assert!(vault_c.list_snapshots("elden-ring").unwrap().is_empty());
+    }
 }
