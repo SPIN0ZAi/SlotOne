@@ -11,6 +11,12 @@ fs.mkdirSync(outDir, { recursive: true });
 const indexHtml = fs.readFileSync(path.join(repoRoot, "app/static/index.html"), "utf8");
 const tokensCss = fs.readFileSync(path.join(repoRoot, "app/static/tokens.css"), "utf8");
 const stylesCss = fs.readFileSync(path.join(repoRoot, "app/static/styles.css"), "utf8");
+const b64 = (rel) => fs.readFileSync(path.join(repoRoot, rel)).toString("base64");
+const fontCss = [
+  `@font-face{font-family:"Bricolage Grotesque";font-style:normal;font-weight:700;font-display:swap;src:url("data:font/woff2;base64,${b64("app/static/fonts/bricolage-grotesque-700.woff2")}") format("woff2");}`,
+  `@font-face{font-family:"Atkinson Hyperlegible Next";font-style:normal;font-weight:400;font-display:swap;src:url("data:font/woff2;base64,${b64("app/static/fonts/atkinson-hyperlegible-next-400.woff2")}") format("woff2");}`,
+  `@font-face{font-family:"Atkinson Hyperlegible Next";font-style:normal;font-weight:700;font-display:swap;src:url("data:font/woff2;base64,${b64("app/static/fonts/atkinson-hyperlegible-next-700.woff2")}") format("woff2");}`,
+].join("\n");
 const jsParts = [
   "app/static/modules/ipc.js",
   "app/static/modules/format.js",
@@ -175,7 +181,7 @@ const browserExe = chromeCandidates.find((p) => fs.existsSync(p));
 for (const theme of ["dark", "light"]) {
   const html = indexHtml
     .replace('data-theme="dark"', `data-theme="${theme}"`)
-    .replace("/*__SLOTONE_CSS__*/", `${tokensCss}\n${stylesCss}`)
+    .replace("/*__SLOTONE_CSS__*/", `${fontCss}\n${tokensCss}\n${stylesCss}`)
     .replace("/*__SLOTONE_JS__*/", `${mockBootstrap}\n${jsParts.join("\n")}`);
   const htmlPath = path.join(outDir, `preview-${theme}.html`);
   fs.writeFileSync(htmlPath, html, "utf8");

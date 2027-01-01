@@ -2,11 +2,11 @@
 [data-theme="dark"] {
   --shell: #3b171c;
   --shell-deep: #2b0f14;
-  --panel: rgba(34, 13, 18, 0.78);
+  --panel: #260f14;
   --panel-solid: #260f14;
-  --card: rgba(29, 11, 16, 0.86);
-  --card-hover: rgba(45, 17, 23, 0.94);
-  --rail-bg: rgba(26, 9, 13, 0.76);
+  --card: #210c11;
+  --card-hover: #301219;
+  --rail-bg: #1c0a0e;
   --border: rgba(255, 208, 202, 0.09);
   --border-strong: rgba(255, 152, 146, 0.3);
   --text: #fff5f3;
@@ -23,8 +23,13 @@
   --warn-ink: #fde68a;
   --warn-chip-bg: #fbbf24;
   --warn-chip-ink: #231003;
+  --font-display: "Bricolage Grotesque", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --font-sans: "Atkinson Hyperlegible Next", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  --radius-block: 4px;
+  --radius-control: 8px;
+  --radius-panel: 16px;
   --border-width: 1px;
-  --radius-alert: 10px;
+  --radius-alert: 8px;
   --space-2xs: 4px;
   --space-xs: 6px;
   --space-sm: 10px;
@@ -43,11 +48,11 @@
 [data-theme="light"] {
   --shell: #f6e0dd;
   --shell-deep: #edd0cd;
-  --panel: rgba(255, 248, 246, 0.86);
+  --panel: #fff7f5;
   --panel-solid: #fff7f5;
-  --card: rgba(255, 255, 255, 0.92);
-  --card-hover: #ffffff;
-  --rail-bg: rgba(255, 244, 242, 0.88);
+  --card: #ffffff;
+  --card-hover: #fff2ef;
+  --rail-bg: #fdf1ee;
   --border: rgba(88, 28, 36, 0.1);
   --border-strong: rgba(206, 62, 74, 0.32);
   --text: #2a0f14;

@@ -40,9 +40,52 @@ const IPC_JS: &str = include_str!("../static/modules/ipc.js");
 const FORMAT_JS: &str = include_str!("../static/modules/format.js");
 const HEALTH_JS: &str = include_str!("../static/modules/health.js");
 const APP_JS: &str = include_str!("../static/app.js");
+const FONT_DISPLAY_700: &[u8] = include_bytes!("../static/fonts/bricolage-grotesque-700.woff2");
+const FONT_SANS_400: &[u8] = include_bytes!("../static/fonts/atkinson-hyperlegible-next-400.woff2");
+const FONT_SANS_700: &[u8] = include_bytes!("../static/fonts/atkinson-hyperlegible-next-700.woff2");
+
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn embedded_font_faces_css() -> String {
+    format!(
+        "@font-face{{font-family:\"Bricolage Grotesque\";font-style:normal;font-weight:700;font-display:swap;src:url(\"data:font/woff2;base64,{}\") format(\"woff2\");}}\n\
+         @font-face{{font-family:\"Atkinson Hyperlegible Next\";font-style:normal;font-weight:400;font-display:swap;src:url(\"data:font/woff2;base64,{}\") format(\"woff2\");}}\n\
+         @font-face{{font-family:\"Atkinson Hyperlegible Next\";font-style:normal;font-weight:700;font-display:swap;src:url(\"data:font/woff2;base64,{}\") format(\"woff2\");}}",
+        encode_base64(FONT_DISPLAY_700),
+        encode_base64(FONT_SANS_400),
+        encode_base64(FONT_SANS_700),
+    )
+}
 
 pub(crate) fn assemble_frontend_html() -> String {
-    let css = format!("{TOKENS_CSS}\n{STYLES_CSS}");
+    let css = format!(
+        "{}\n{}\n{}",
+        embedded_font_faces_css(),
+        TOKENS_CSS,
+        STYLES_CSS
+    );
     let js = format!("{IPC_JS}\n{FORMAT_JS}\n{HEALTH_JS}\n{APP_JS}");
     INDEX_HTML
         .replace("/*__SLOTONE_CSS__*/", &css)
@@ -2151,6 +2194,22 @@ mod tests {
         let html = assemble_frontend_html();
         assert!(html.contains("--warn-bg:"));
         assert!(html.contains("window.SlotOne"));
+        assert!(html.contains("Bricolage Grotesque"));
+        assert!(html.contains("Atkinson Hyperlegible Next"));
+        assert!(html.contains("data:font/woff2;base64,"));
+        for tok in [
+            "--font-display:",
+            "--font-sans:",
+            "--radius-block:",
+            "--radius-control:",
+            "--radius-panel:",
+        ] {
+            assert!(TOKENS_CSS.contains(tok), "tokens.css missing {tok}");
+        }
+        assert!(
+            !STYLES_CSS.contains("@keyframes driftA") && !STYLES_CSS.contains("@keyframes driftB"),
+            "endlessly rotating stats rings must stay removed"
+        );
         assert!(
             INDEX_HTML.contains("Content-Security-Policy"),
             "index.html must include a Content-Security-Policy meta header"
