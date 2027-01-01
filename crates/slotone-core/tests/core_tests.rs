@@ -1954,3 +1954,115 @@ fn discovers_gog_ea_battlenet_xbox_and_steam_emu_saves() {
     assert!(all.iter().any(|g| g.source_kind == "xbox"));
     assert!(all.iter().any(|g| g.source_kind == "steam-emu"));
 }
+
+/// Phase 3 Gate: A 30-game fixture set across AppData Local, LocalLow, Roaming (via Ludusavi
+/// manifest), OneDrive Documents, GOG, EA, Battle.net, Xbox App, and Steam emulators is detected,
+/// while adversarial drive, home, and system paths in the manifest are rejected.
+#[test]
+fn phase3_gate_30_game_fixture_and_no_unsafe_roots() {
+    use slotone_core::discovery::{is_unsafe_save_root, scan_all_with_vars};
+    use slotone_core::parse_ludusavi_manifest_yaml;
+    use std::collections::HashMap;
+
+    let tmp = tempdir().unwrap();
+    let home = tmp.path().join("Users/Player");
+    let appdata = home.join("AppData/Roaming");
+    let local = home.join("AppData/Local");
+    let locallow = home.join("AppData/LocalLow");
+    let docs = home.join("OneDrive/Documents");
+    let public = tmp.path().join("Users/Public");
+
+    let mut yaml = String::new();
+    // 10 AppData\Local games
+    for i in 1..=10 {
+        let dir = local.join(format!("StudioL{i}/GameLocal{i}"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("save.dat"), b"local-save").unwrap();
+        yaml.push_str(&format!(
+            "\"Game Local {i}\":\n  files:\n    \"<winLocalAppData>/StudioL{i}/GameLocal{i}\":\n      when:\n        - os: windows\n"
+        ));
+    }
+    // 5 AppData\LocalLow games
+    for i in 1..=5 {
+        let dir = locallow.join(format!("UnityDev{i}/GameLow{i}"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("slot.sav"), b"low-save").unwrap();
+        yaml.push_str(&format!(
+            "\"Game Low {i}\":\n  files:\n    \"<winLocalLow>/UnityDev{i}/GameLow{i}\":\n      when:\n        - os: windows\n"
+        ));
+    }
+    // 5 AppData\Roaming games
+    for i in 1..=5 {
+        let dir = appdata.join(format!("IndieR{i}/GameRoam{i}"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("progress.bin"), b"roam-save").unwrap();
+        yaml.push_str(&format!(
+            "\"Game Roam {i}\":\n  files:\n    \"<winAppData>/IndieR{i}/GameRoam{i}\":\n      when:\n        - os: windows\n"
+        ));
+    }
+    // Adversarial unsafe roots in manifest — MUST NOT be accepted!
+    yaml.push_str(
+        "\"Bad Drive\":\n  files:\n    \"C:\\\\\":\n      when:\n        - os: windows\n\
+         \"Bad Home\":\n  files:\n    \"<home>\":\n      when:\n        - os: windows\n\
+         \"Bad AppData\":\n  files:\n    \"<winAppData>\":\n      when:\n        - os: windows\n\
+         \"Bad Windows\":\n  files:\n    \"C:\\\\Windows\":\n      when:\n        - os: windows\n",
+    );
+
+    // 3 OneDrive Documents\My Games titles
+    for i in 1..=3 {
+        let d = docs.join(format!("My Games/OneDriveTitle{i}"));
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("save.sav"), b"docs-save").unwrap();
+    }
+    // 7 store / emulator titles (GOG, EA, Battle.net, Xbox, Goldberg, CODEX, RUNE)
+    for d in [
+        local.join("GOG.com/Galaxy/Storage/1111111"),
+        docs.join("EA Games/DragonAge"),
+        docs.join("Diablo IV"),
+        local.join("Packages/Publisher.HaloInfinite_8wekyb3d8bbwe/SystemAppData/wgs/u1"),
+        appdata.join("Goldberg SteamEmu Saves/570"),
+        public.join("Documents/Steam/CODEX/730"),
+        public.join("Documents/Steam/RUNE/440"),
+    ] {
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("save.bin"), b"store-save").unwrap();
+    }
+
+    let mut vars = HashMap::new();
+    vars.insert("home".into(), home.display().to_string());
+    vars.insert("winAppData".into(), appdata.display().to_string());
+    vars.insert("winLocalAppData".into(), local.display().to_string());
+    vars.insert("winLocalLow".into(), locallow.display().to_string());
+    vars.insert("winDocuments".into(), docs.display().to_string());
+    vars.insert(
+        "winSavedGames".into(),
+        home.join("Saved Games").display().to_string(),
+    );
+    vars.insert("winPublic".into(), public.display().to_string());
+
+    let custom = CustomGamesFile {
+        version: 1,
+        games: parse_ludusavi_manifest_yaml(&yaml, Some("windows"), None),
+        path_fingerprints: Default::default(),
+    };
+    let found = scan_all_with_vars(&custom, &[], None, false, &vars);
+
+    assert!(
+        found.len() >= 30,
+        "expected >= 30 detected games in Phase 3 fixture, got {} ({:?})",
+        found.len(),
+        found.iter().map(|g| &g.game_name).collect::<Vec<_>>()
+    );
+    for g in &found {
+        assert!(
+            !is_unsafe_save_root(&g.path, &vars),
+            "unsafe save root leaked into scan results: {}",
+            g.path.display()
+        );
+        assert!(
+            !g.game_name.starts_with("Bad "),
+            "adversarial manifest entry should have been rejected: {}",
+            g.game_name
+        );
+    }
+}

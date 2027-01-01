@@ -162,6 +162,10 @@ pub fn run_gui(
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
+    let manifest_data_root = data_root.clone();
+    thread::spawn(move || {
+        let _ = crate::manifest_sync::refresh_ludusavi_manifest_cache(&manifest_data_root, false);
+    });
 
     let window = WindowBuilder::new()
         .with_title("SlotOne — Save Library & Game Hub")
@@ -444,7 +448,7 @@ fn handle_ipc_parsed(msg: &Value, ctx: &UiContext, cancel: &AtomicBool) -> Value
                 return Err("Cancelled by user.".into());
             }
             let filter = msg.get("source").and_then(|v| v.as_str());
-            let custom = CustomGamesFile::load(&ctx.custom_path).map_err(|e| e.to_string())?;
+            let custom = load_all_custom_and_manifest_games(&ctx.custom_path, &ctx.data_root);
             let settings = AppSettings::load(&ctx.settings_path);
             let items = scan_all(&custom, &[], filter, false);
 
@@ -839,7 +843,7 @@ fn handle_ipc_parsed(msg: &Value, ctx: &UiContext, cancel: &AtomicBool) -> Value
             let force = msg.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
             let generation = ctx.fetch_gen.fetch_add(1, Ordering::SeqCst) + 1;
 
-            let custom = CustomGamesFile::load(&ctx.custom_path).map_err(|e| e.to_string())?;
+            let custom = load_all_custom_and_manifest_games(&ctx.custom_path, &ctx.data_root);
             let settings = AppSettings::load(&ctx.settings_path);
             let items = scan_all(&custom, &[], None, false);
             let extra_dirs: Vec<PathBuf> = settings
@@ -1922,6 +1926,18 @@ fn open_external_url(url: &str) -> Result<(), String> {
             .map(|_| ())
             .map_err(|e| e.to_string())
     }
+}
+
+fn load_all_custom_and_manifest_games(custom_path: &Path, data_root: &Path) -> CustomGamesFile {
+    let mut custom = CustomGamesFile::load(custom_path).unwrap_or_default();
+    let mut seen: std::collections::HashSet<String> =
+        custom.games.iter().map(|g| g.id.clone()).collect();
+    for g in crate::manifest_sync::load_cached_ludusavi_games(data_root).games {
+        if seen.insert(g.id.clone()) {
+            custom.games.push(g);
+        }
+    }
+    custom
 }
 
 fn open_in_file_manager(dir: &Path) -> Result<(), String> {
