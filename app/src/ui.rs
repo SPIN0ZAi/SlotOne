@@ -2629,4 +2629,15 @@ mod tests {
         );
         assert!(ensure_session_inactive(&active, "other-game").is_ok());
     }
+
+    #[test]
+    fn ui_exposes_try_safely_cloud_guard_and_online_ban_warning() {
+        assert!(INDEX_HTML.contains("id=\"install-safety-warnings\""));
+        assert!(INDEX_HTML.contains("Steam Cloud"));
+        assert!(INDEX_HTML.contains("ban risk"));
+        assert!(INDEX_HTML.contains("id=\"btn-comm-trial-undo\""));
+        assert!(INDEX_HTML.contains("Back to my save"));
+        assert!(APP_JS.contains("saveActiveTrial"));
+        assert!(APP_JS.contains("Try Safely"));
+    }
 }
