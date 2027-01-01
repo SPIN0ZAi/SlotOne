@@ -4,6 +4,12 @@ All notable changes to SlotOne are documented here.
 
 ## Unreleased
 
+### Added (Roadmap v2 — Phase 5: Google Drive Inside the App)
+- **Google Drive Sync UI & Keyring Auth Wiring (PR #40):** Added `#drive-status-text`, Connect/Sync Now/Pause/Disconnect controls, encryption warning toggle (`#chk-drive-encrypt`), and `drive_status` / `drive_connect` / `drive_sync_now` / `drive_toggle_pause` / `drive_disconnect` IPC handlers.
+- **Google Drive `SyncRemote` Client & Offline Queue (PR #39):** Added `DriveRemote` (`drive.file` scope, resumable uploads, exponential backoff retry, `storageQuotaExceeded` handling, `DriveOfflineQueue`, and hostile-download SHA-256 verification) verified against a mock HTTP server.
+- **PKCE Loopback OAuth & OS Keyring Store (PR #38):** Added `drive_auth.rs` with RFC 7636 S256 PKCE, `127.0.0.1` loopback listener, token exchange/refresh/revoke, and `KeyringTokenStore`.
+- **`SyncRemote` Trait Extraction (PR #37):** Extracted `SyncRemote` and `FolderRemote` in `crates/slotone-core/src/sync.rs` so folder sync and Google Drive sync share validation, tombstones, and conflict rules.
+
 ### Added (Roadmap v2 — Phase 4: Automatic Backup)
 - **Opt-In System Tray & Minimize-to-Tray (PR #36):** Added `tray-icon` menu (`Open SlotOne` / `Quit SlotOne`), `minimize_to_tray` setting (`#chk-minimize-tray`), and the Phase 4 gate test (`phase4_gate_hour_of_play_multiple_restore_points_no_clicks`) verifying multiple zero-click checkpoints and restores.
 - **Debounced Folder Watcher & Game-Exit Monitor (PR #35):** Added `AutoBackupService` (`notify-debouncer-full` + `sysinfo`) and opt-in `#chk-auto-backup` setting to back up after save writes settle and on game exit.

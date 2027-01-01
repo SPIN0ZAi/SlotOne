@@ -12,7 +12,7 @@ use slotone_core::{
     create_snapshot, discover_installed_games, export_rescue_pack, format_bytes, format_unix_utc,
     inspect_rescue_pack, inspect_save_install, launch_game_target, link_save_to_game,
     make_custom_game, normalize_match_key, restore_rescue_pack, restore_snapshot, scan_all,
-    sync_vaults_cancellable,
+    sync_vault_with_remote, sync_vaults_cancellable,
 };
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
@@ -24,6 +24,11 @@ use crate::artwork::{AppSettings, ArtworkCache, ArtworkRequest};
 use crate::community::{
     CommunitySaveItem, download_allowlisted_file, resolve_gamebanana_file, search_community_saves,
 };
+use crate::drive_auth::{
+    KeyringTokenStore, LoopbackOAuthListener, TokenStore, build_authorize_url,
+    exchange_code_for_tokens, generate_pkce, refresh_access_token, revoke_token,
+};
+use crate::drive_sync::{DriveOfflineQueue, DriveRemote};
 use crate::nxm::{
     NxmLink, is_nxm_handler_registered, register_nxm_handler, resolve_and_download_nxm,
     unregister_nxm_handler,
@@ -463,6 +468,11 @@ pub(crate) fn is_blocking_worker_action(action: &str) -> bool {
             | "verify"
             | "clean"
             | "sync_folder"
+            | "drive_status"
+            | "drive_connect"
+            | "drive_sync_now"
+            | "drive_toggle_pause"
+            | "drive_disconnect"
             | "get_settings"
             | "launch_game"
             | "game_details"
@@ -1370,6 +1380,8 @@ fn handle_ipc_parsed(msg: &Value, ctx: &UiContext, cancel: &AtomicBool) -> Value
                 "hiddenGames": hidden_games,
                 "autoBackupEnabled": s.auto_backup_enabled,
                 "minimizeToTray": s.minimize_to_tray,
+                "driveClientId": s.drive_client_id.unwrap_or_default(),
+                "driveEncryptEnabled": s.drive_encrypt_enabled,
             }))
         }
         "save_settings" => {
@@ -1380,6 +1392,17 @@ fn handle_ipc_parsed(msg: &Value, ctx: &UiContext, cancel: &AtomicBool) -> Value
             }
             if let Some(tray) = msg.get("minimizeToTray").and_then(|v| v.as_bool()) {
                 s.minimize_to_tray = tray;
+            }
+            if let Some(cid) = msg.get("driveClientId").and_then(|v| v.as_str()) {
+                let t = cid.trim();
+                s.drive_client_id = if t.is_empty() {
+                    None
+                } else {
+                    Some(t.to_string())
+                };
+            }
+            if let Some(enc) = msg.get("driveEncryptEnabled").and_then(|v| v.as_bool()) {
+                s.drive_encrypt_enabled = enc;
             }
             if let Some(key) = msg.get("steamgriddbApiKey").and_then(|v| v.as_str()) {
                 let t = key.trim();
@@ -1403,6 +1426,132 @@ fn handle_ipc_parsed(msg: &Value, ctx: &UiContext, cancel: &AtomicBool) -> Value
                 ctx.artwork.clear()?;
             }
             Ok(json!({ "saved": true }))
+        }
+        "drive_status" => {
+            let s = AppSettings::load(&ctx.settings_path);
+            let connected = KeyringTokenStore
+                .load_refresh_token("default")
+                .ok()
+                .flatten()
+                .is_some();
+            let q_path = ctx.data_root.join("drive_offline_queue.json");
+            let q = DriveOfflineQueue::load(&q_path);
+            Ok(json!({
+                "connected": connected,
+                "clientId": resolve_drive_client_id(&s).unwrap_or_default(),
+                "accountEmail": s.drive_account_email,
+                "usedBytes": s.drive_used_bytes,
+                "limitBytes": s.drive_limit_bytes,
+                "lastSyncUnix": s.drive_last_sync_unix,
+                "paused": s.drive_paused,
+                "offlineQueued": q.pending_sync,
+                "lastQueueError": q.last_error,
+                "encryptEnabled": s.drive_encrypt_enabled,
+            }))
+        }
+        "drive_connect" => {
+            let mut s = AppSettings::load(&ctx.settings_path);
+            if let Some(cid) = msg.get("clientId").and_then(|v| v.as_str()) {
+                let t = cid.trim();
+                if !t.is_empty() {
+                    s.drive_client_id = Some(t.to_string());
+                }
+            }
+            let client_id = resolve_drive_client_id(&s).ok_or_else(|| {
+                "Enter your Google Cloud Desktop OAuth Client ID first (or set SLOTONE_DRIVE_CLIENT_ID).".to_string()
+            })?;
+            let pkce = generate_pkce()?;
+            let listener = LoopbackOAuthListener::bind()?;
+            let auth_url = build_authorize_url(&client_id, &listener.redirect_uri, &pkce);
+            open_external_url(&auth_url)?;
+            let code = listener.wait_for_code(&pkce.state, std::time::Duration::from_secs(180))?;
+            let tokens = exchange_code_for_tokens(
+                &client_id,
+                &code,
+                &listener.redirect_uri,
+                &pkce.verifier,
+            )?;
+            let refresh = tokens.refresh_token.ok_or_else(|| {
+                "Google did not return a refresh token. Revoke app access and try connecting again.".to_string()
+            })?;
+            KeyringTokenStore.save_refresh_token("default", &refresh)?;
+
+            let remote = DriveRemote::new(&tokens.access_token);
+            if let Ok(q) = remote.fetch_quota_info() {
+                s.drive_account_email = q.account_email;
+                s.drive_used_bytes = Some(q.used_bytes);
+                s.drive_limit_bytes = Some(q.limit_bytes);
+            }
+            s.drive_paused = false;
+            s.save(&ctx.settings_path)?;
+            Ok(json!({
+                "connected": true,
+                "accountEmail": s.drive_account_email,
+                "usedBytes": s.drive_used_bytes,
+                "limitBytes": s.drive_limit_bytes,
+            }))
+        }
+        "drive_sync_now" => {
+            let mut s = AppSettings::load(&ctx.settings_path);
+            if s.drive_paused {
+                return Err("Google Drive sync is paused. Resume it first.".into());
+            }
+            let client_id = resolve_drive_client_id(&s)
+                .ok_or_else(|| "Google Drive OAuth Client ID is missing.".to_string())?;
+            let refresh = KeyringTokenStore
+                .load_refresh_token("default")?
+                .ok_or_else(|| "Google Drive is not connected.".to_string())?;
+            let tokens = refresh_access_token(&client_id, &refresh)?;
+            let remote = DriveRemote::new(&tokens.access_token);
+            let q_path = ctx.data_root.join("drive_offline_queue.json");
+            match sync_vault_with_remote(&ctx.vault, &remote) {
+                Ok(report) => {
+                    DriveOfflineQueue::clear(&q_path);
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    s.drive_last_sync_unix = Some(now);
+                    if let Ok(q) = remote.fetch_quota_info() {
+                        s.drive_account_email = q.account_email;
+                        s.drive_used_bytes = Some(q.used_bytes);
+                        s.drive_limit_bytes = Some(q.limit_bytes);
+                    }
+                    s.save(&ctx.settings_path)?;
+                    Ok(json!({
+                        "report": report,
+                        "lastSyncUnix": s.drive_last_sync_unix,
+                        "usedBytes": s.drive_used_bytes,
+                        "limitBytes": s.drive_limit_bytes,
+                    }))
+                }
+                Err(e) => {
+                    let msg_err = e.to_string();
+                    DriveOfflineQueue::mark_pending(&q_path, &msg_err);
+                    Err(msg_err)
+                }
+            }
+        }
+        "drive_toggle_pause" => {
+            let mut s = AppSettings::load(&ctx.settings_path);
+            s.drive_paused = !s.drive_paused;
+            s.save(&ctx.settings_path)?;
+            Ok(json!({ "paused": s.drive_paused }))
+        }
+        "drive_disconnect" => {
+            let mut s = AppSettings::load(&ctx.settings_path);
+            if let Ok(Some(refresh)) = KeyringTokenStore.load_refresh_token("default") {
+                let _ = revoke_token(&refresh);
+            }
+            let _ = KeyringTokenStore.delete_refresh_token("default");
+            s.drive_account_email = None;
+            s.drive_last_sync_unix = None;
+            s.drive_used_bytes = None;
+            s.drive_limit_bytes = None;
+            s.drive_paused = false;
+            s.save(&ctx.settings_path)?;
+            DriveOfflineQueue::clear(&ctx.data_root.join("drive_offline_queue.json"));
+            Ok(json!({ "connected": false }))
         }
         "hide_game" => {
             let gid = msg.get("gameId").and_then(|v| v.as_str()).unwrap_or("");
@@ -1993,6 +2142,20 @@ fn emit_event(proxy: &EventLoopProxy<UserEvent>, payload: &Value) {
     let enc = serde_json::to_string(payload).unwrap_or_default();
     let script = format!("window.__slotoneEvent && window.__slotoneEvent({enc});");
     let _ = proxy.send_event(UserEvent::EvalScript(script));
+}
+
+fn resolve_drive_client_id(s: &AppSettings) -> Option<String> {
+    s.drive_client_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            std::env::var("SLOTONE_DRIVE_CLIENT_ID")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        })
 }
 
 /// Launch an HTTPS URL safely in the user's default browser without `explorer.exe`

@@ -1554,6 +1554,9 @@
       document.getElementById("nexus-key-input").value = s.nexusApiKey || "";
       document.getElementById("chk-auto-backup").checked = Boolean(s.autoBackupEnabled);
       document.getElementById("chk-minimize-tray").checked = Boolean(s.minimizeToTray);
+      document.getElementById("drive-client-id-input").value = s.driveClientId || "";
+      document.getElementById("chk-drive-encrypt").checked = Boolean(s.driveEncryptEnabled);
+      await refreshDriveStatus();
       const nxmBtn = document.getElementById("btn-toggle-nxm");
       nxmBtn.textContent = s.nxmRegistered ? "Unregister nxm:// Handler" : "Register nxm:// Handler";
       nxmBtn.dataset.registered = s.nxmRegistered ? "1" : "0";
@@ -2063,6 +2066,94 @@
       out.textContent = `Synced with ${picked.path} — pushed ${r.pushed_snapshots} snap(s)/${r.pushed_blobs} blob(s), pulled ${r.pulled_snapshots} snap(s)/${r.pulled_blobs} blob(s), ${r.conflicts.length} conflict(s).${skipWarn}`;
       out.classList.remove("hidden"); await scan(false);
     } catch (err) { out.textContent = `Sync error: ${err.message}`; out.classList.remove("hidden"); }
+  });
+
+  async function refreshDriveStatus() {
+    try {
+      const st = await ipc("drive_status");
+      const statusEl = document.getElementById("drive-status-text");
+      const btnConnect = document.getElementById("btn-drive-connect");
+      const btnSync = document.getElementById("btn-drive-sync");
+      const btnPause = document.getElementById("btn-drive-pause");
+      const btnDisconnect = document.getElementById("btn-drive-disconnect");
+      if (st.clientId && !document.getElementById("drive-client-id-input").value) {
+        document.getElementById("drive-client-id-input").value = st.clientId;
+      }
+      if (st.connected) {
+        btnConnect.classList.add("hidden");
+        btnSync.classList.remove("hidden");
+        btnPause.classList.remove("hidden");
+        btnDisconnect.classList.remove("hidden");
+        btnPause.textContent = st.paused ? "Resume" : "Pause";
+        const acct = st.accountEmail || "Google Drive connected";
+        const space = st.limitBytes
+          ? `${formatBytes(st.usedBytes || 0)} / ${formatBytes(st.limitBytes)}`
+          : "quota unknown";
+        const last = st.lastSyncUnix ? `Last sync ${formatTime(st.lastSyncUnix)}` : "Not synced yet";
+        const stateTag = st.paused ? " · PAUSED" : (st.offlineQueued ? " · Offline retry queued" : "");
+        statusEl.textContent = `${acct} · ${space} · ${last}${stateTag}`;
+      } else {
+        btnConnect.classList.remove("hidden");
+        btnSync.classList.add("hidden");
+        btnPause.classList.add("hidden");
+        btnDisconnect.classList.add("hidden");
+        statusEl.textContent = "Not connected. Create a Google Cloud Desktop OAuth Client ID (In production) to connect.";
+      }
+    } catch (_) {}
+  }
+
+  document.getElementById("chk-drive-encrypt").addEventListener("change", async (e) => {
+    try {
+      await ipc("save_settings", { driveEncryptEnabled: Boolean(e.target.checked) });
+      showToast(e.target.checked
+        ? "Encryption enabled — warning: a lost password means lost backups"
+        : "Drive encryption requirement disabled");
+    } catch (err) { showToast(`Settings error: ${err.message}`); }
+  });
+
+  document.getElementById("btn-drive-connect").addEventListener("click", async () => {
+    const out = document.getElementById("drive-result");
+    const cid = document.getElementById("drive-client-id-input").value.trim();
+    try {
+      await ipc("save_settings", { driveClientId: cid });
+      const res = await ipc("drive_connect", { clientId: cid });
+      out.textContent = `Connected to ${res.accountEmail || "Google Drive"}.`;
+      out.classList.remove("hidden");
+      await refreshDriveStatus();
+    } catch (err) { out.textContent = `Connect error: ${err.message}`; out.classList.remove("hidden"); }
+  });
+
+  document.getElementById("btn-drive-sync").addEventListener("click", async () => {
+    const out = document.getElementById("drive-result");
+    try {
+      const res = await ipc("drive_sync_now");
+      const r = res.report;
+      out.textContent = `Drive sync complete — pushed ${r.pushed_snapshots} snap(s)/${r.pushed_blobs} blob(s), pulled ${r.pulled_snapshots} snap(s)/${r.pulled_blobs} blob(s), ${r.conflicts.length} conflict(s).`;
+      out.classList.remove("hidden");
+      await refreshDriveStatus();
+      await scan(false);
+    } catch (err) {
+      out.textContent = `Drive sync error: ${err.message}`;
+      out.classList.remove("hidden");
+      await refreshDriveStatus();
+    }
+  });
+
+  document.getElementById("btn-drive-pause").addEventListener("click", async () => {
+    try {
+      await ipc("drive_toggle_pause");
+      await refreshDriveStatus();
+    } catch (err) { showToast(`Drive pause error: ${err.message}`); }
+  });
+
+  document.getElementById("btn-drive-disconnect").addEventListener("click", async () => {
+    const out = document.getElementById("drive-result");
+    try {
+      await ipc("drive_disconnect");
+      out.textContent = "Disconnected and revoked Google Drive token.";
+      out.classList.remove("hidden");
+      await refreshDriveStatus();
+    } catch (err) { out.textContent = `Disconnect error: ${err.message}`; out.classList.remove("hidden"); }
   });
   document.getElementById("btn-verify").addEventListener("click", async () => {
     const out = document.getElementById("verify-result");
