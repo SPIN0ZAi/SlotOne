@@ -1190,4 +1190,93 @@ mod tests {
             vec!["starter".to_string()]
         );
     }
+
+    #[test]
+    fn phase6_gate_10_popular_games_install_undo_or_nothing_found() {
+        use slotone_core::{DiscoveredSave, Vault, apply_save_install, restore_snapshot};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = Vault::open(tmp.path().join("vault")).unwrap();
+
+        // 7 games with matching saves in cached index + 3 games with nothing found
+        let nx_index = "\
+[The Legend of Zelda: Breath of the Wild 100%](https://github.com/Viren070/NX_Saves/raw/main/botw.zip)\n\
+[Super Mario Odyssey 100%](https://github.com/Viren070/NX_Saves/raw/main/smo.zip)\n\
+[Hollow Knight 112%](https://github.com/Viren070/NX_Saves/raw/main/hk.zip)\n\
+[Metroid Dread Hard Mode](https://github.com/Viren070/NX_Saves/raw/main/dread.zip)\n\
+[Mario Kart 8 Deluxe All Unlocked](https://github.com/Viren070/NX_Saves/raw/main/mk8.zip)\n\
+[Pokemon Legends Arceus Complete](https://github.com/Viren070/NX_Saves/raw/main/pla.zip)\n\
+[Xenoblade Chronicles 3 NG+](https://github.com/Viren070/NX_Saves/raw/main/xc3.zip)\n";
+
+        let ten_games = [
+            (
+                "zelda-botw",
+                "The Legend of Zelda: Breath of the Wild",
+                true,
+            ),
+            ("mario-odyssey", "Super Mario Odyssey", true),
+            ("hollow-knight", "Hollow Knight", true),
+            ("metroid-dread", "Metroid Dread", true),
+            ("mario-kart-8", "Mario Kart 8 Deluxe", true),
+            ("legends-arceus", "Pokemon Legends Arceus", true),
+            ("xenoblade-3", "Xenoblade Chronicles 3", true),
+            ("unlisted-indie-1", "Unlisted Indie Gem Alpha", false),
+            ("unlisted-indie-2", "Unlisted Indie Gem Beta", false),
+            ("unlisted-indie-3", "Unlisted Indie Gem Gamma", false),
+        ];
+
+        for (gid, title, expect_found) in ten_games {
+            let mut found = parse_nx_saves_index(nx_index, title, None);
+            for it in &mut found {
+                enrich_community_item(it, "switch");
+            }
+            if !expect_found {
+                assert!(found.is_empty(), "{title} should report nothing found");
+                continue;
+            }
+            assert!(!found.is_empty(), "{title} should find a save pack");
+
+            // Create original player save + community save folder, install with safety snapshot, and undo
+            let save_dir = tmp.path().join(format!("save_{gid}"));
+            std::fs::create_dir_all(&save_dir).unwrap();
+            std::fs::write(save_dir.join("slot1.bin"), b"original-player-progress").unwrap();
+
+            let comm_dir = tmp.path().join(format!("comm_{gid}"));
+            std::fs::create_dir_all(&comm_dir).unwrap();
+            std::fs::write(comm_dir.join("slot1.bin"), b"community-100pct-progress").unwrap();
+
+            let game = DiscoveredSave {
+                game_id: gid.to_string(),
+                game_name: title.to_string(),
+                source_app: "Ryujinx".to_string(),
+                source_kind: "switch".to_string(),
+                external_id: None,
+                path: save_dir.clone(),
+                exists: true,
+                file_count: 1,
+                total_bytes: 24,
+                last_modified_unix: None,
+                playtime: None,
+                cover_url: None,
+                cover_local_path: None,
+                note: None,
+            };
+            let report = apply_save_install(&comm_dir, &game, Some(&vault), true).unwrap();
+            assert!(report.files_installed >= 1);
+            let safety_id = report
+                .safety_snapshot_id
+                .expect("safety snapshot must be created before install");
+            assert_eq!(
+                std::fs::read(save_dir.join("slot1.bin")).unwrap(),
+                b"community-100pct-progress"
+            );
+
+            // 1-button undo back to original player save
+            restore_snapshot(&vault, gid, &safety_id, Some(&save_dir), false).unwrap();
+            assert_eq!(
+                std::fs::read(save_dir.join("slot1.bin")).unwrap(),
+                b"original-player-progress"
+            );
+        }
+    }
 }

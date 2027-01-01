@@ -4,6 +4,9 @@ All notable changes to SlotOne are documented here.
 
 ## Unreleased
 
+### Added (Roadmap v2 — Phase 6: Save Finder)
+- **Phase 6 Gate & Safe Trial Flow (PRs #41, #42, #43):** Added per-game search box (`#comm-search-input`), tag filters (`100%`, `Before Final Boss`, `New Game+`, `Starter`), platform/version/account-bound metadata enrichment, persistent **"Try Safely"** 1-button `"Back to my save"` banner (`#comm-trial-banner`), Steam Cloud guard + online ban risk warnings (`#install-safety-warnings`), and the 10-game Phase 6 gate test (`phase6_gate_10_popular_games_install_undo_or_nothing_found`).
+
 ### Added (Roadmap v2 — Phase 5: Google Drive Inside the App)
 - **Google Drive Sync UI & Keyring Auth Wiring (PR #40):** Added `#drive-status-text`, Connect/Sync Now/Pause/Disconnect controls, encryption warning toggle (`#chk-drive-encrypt`), and `drive_status` / `drive_connect` / `drive_sync_now` / `drive_toggle_pause` / `drive_disconnect` IPC handlers.
 - **Google Drive `SyncRemote` Client & Offline Queue (PR #39):** Added `DriveRemote` (`drive.file` scope, resumable uploads, exponential backoff retry, `storageQuotaExceeded` handling, `DriveOfflineQueue`, and hostile-download SHA-256 verification) verified against a mock HTTP server.

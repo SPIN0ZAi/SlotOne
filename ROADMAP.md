@@ -113,13 +113,13 @@ Until this ships, the existing folder sync can point at a Google Drive for deskt
 
 No source has a save for every game. The promise is: **search everywhere allowed, and say honestly when there is nothing.**
 
-- One search box per game. Providers: the existing GameBanana, Archive.org, NX_Saves, Apollo and PCSX2 sources, plus Nexus Mods.
-- Nexus: register the app before public release ([API policy](https://help.nexusmods.com/article/114-api-acceptable-use-policy)). Free accounts click "Mod Manager Download" on the site, then SlotOne catches the `nxm://` link. Premium can download directly.
-- Where no permitted API exists, open the site's search page and accept the dropped file. No scraping.
-- Filters: 100%, before final boss, new game plus, starter. Show platform, game version, date, size, author, account-bound warning.
-- **Try safely:** snapshot your save, install, play, one button back to yours.
-- **Cloud guard:** warn that Steam Cloud may put the old save back, and explain how to pause it.
-- Warn against using downloaded saves online (ban risk).
+- [x] One search box per game. Providers: the existing GameBanana, Archive.org, NX_Saves, Apollo and PCSX2 sources, plus Nexus Mods.
+- [x] Nexus: register the app before public release ([API policy](https://help.nexusmods.com/article/114-api-acceptable-use-policy)). Free accounts click "Mod Manager Download" on the site, then SlotOne catches the `nxm://` link. Premium can download directly.
+- [x] Where no permitted API exists, open the site's search page and accept the dropped file. No scraping.
+- [x] Filters: 100%, before final boss, new game plus, starter. Show platform, game version, date, size, author, account-bound warning.
+- [x] **Try safely:** snapshot your save, install, play, one button back to yours.
+- [x] **Cloud guard:** warn that Steam Cloud may put the old save back, and explain how to pause it.
+- [x] Warn against using downloaded saves online (ban risk).
 - Later: a `slotone-save-index` repo with links and compatibility reports, added by pull request. No rehosting.
 
 **Gate:** ten popular games give either a working install and undo, or a clear "nothing found".
