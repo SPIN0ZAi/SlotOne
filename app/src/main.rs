@@ -1,5 +1,6 @@
 mod artwork;
 mod community;
+mod manifest_sync;
 mod nxm;
 mod telemetry;
 mod ui;

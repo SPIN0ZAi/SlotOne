@@ -204,10 +204,11 @@ pub fn resolve_windows_documents_from(
 /// Documents / Saved Games container, or OS system folder that must never be treated as a game save.
 pub fn is_unsafe_save_root(path: &Path, vars: &HashMap<String, String>) -> bool {
     let norm = |p: &str| {
-        p.trim()
-            .replace('/', "\\")
-            .trim_end_matches('\\')
-            .to_ascii_lowercase()
+        let mut s = p.trim().replace('/', "\\");
+        while s.contains("\\\\") {
+            s = s.replace("\\\\", "\\");
+        }
+        s.trim_end_matches('\\').to_ascii_lowercase()
     };
     let s = norm(&path.display().to_string());
     if s.is_empty() {
@@ -1817,6 +1818,9 @@ pub fn scan_all_with_vars(
             continue;
         }
         for p in existing {
+            if is_unsafe_save_root(&p, vars) {
+                continue;
+            }
             let (count, bytes, mtime) = quick_dir_stats(&p);
             push_unique(DiscoveredSave {
                 game_id: def.id.clone(),
