@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 //! Google Drive Desktop OAuth 2.0 (PKCE + loopback 127.0.0.1) and OS keyring token storage.
 //!
 //! Security invariants:
@@ -10,7 +9,6 @@ use std::collections::HashMap;
 use std::fmt;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -229,11 +227,13 @@ impl TokenStore for KeyringTokenStore {
     }
 }
 
+#[cfg(test)]
 #[derive(Default)]
 pub struct MemoryTokenStore {
-    tokens: Mutex<HashMap<String, String>>,
+    tokens: std::sync::Mutex<HashMap<String, String>>,
 }
 
+#[cfg(test)]
 impl TokenStore for MemoryTokenStore {
     fn save_refresh_token(&self, account: &str, token: &str) -> Result<(), String> {
         self.tokens

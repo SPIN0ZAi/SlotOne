@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 //! Google Drive API v3 `SyncRemote` implementation (`drive.file` scope only).
 //!
 //! Security & reliability invariants:

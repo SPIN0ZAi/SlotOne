@@ -29,6 +29,20 @@ pub struct AppSettings {
     pub auto_backup_enabled: bool,
     #[serde(default)]
     pub minimize_to_tray: bool,
+    #[serde(default)]
+    pub drive_client_id: Option<String>,
+    #[serde(default)]
+    pub drive_account_email: Option<String>,
+    #[serde(default)]
+    pub drive_paused: bool,
+    #[serde(default)]
+    pub drive_last_sync_unix: Option<u64>,
+    #[serde(default)]
+    pub drive_used_bytes: Option<u64>,
+    #[serde(default)]
+    pub drive_limit_bytes: Option<u64>,
+    #[serde(default)]
+    pub drive_encrypt_enabled: bool,
 }
 
 impl AppSettings {

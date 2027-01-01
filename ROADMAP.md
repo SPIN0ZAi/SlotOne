@@ -96,15 +96,15 @@ Remove the endlessly rotating statistics rings. Honour reduced motion. Animate m
 
 Until this ships, the existing folder sync can point at a Google Drive for desktop folder.
 
-- Scope **`drive.file` only**. Google treats it as non-sensitive. It sees only files the app created or the user picked, so files dragged into the folder by hand are invisible to it.
-- Desktop OAuth with PKCE, system browser, `127.0.0.1` loopback.
-- Store the refresh token in Windows Credential Manager (`keyring`). Never in JSON or logs.
+- [x] Scope **`drive.file` only**. Google treats it as non-sensitive. It sees only files the app created or the user picked, so files dragged into the folder by hand are invisible to it.
+- [x] Desktop OAuth with PKCE, system browser, `127.0.0.1` loopback.
+- [x] Store the refresh token in Windows Credential Manager (`keyring`). Never in JSON or logs.
 - Set the consent screen to **In production**. In Testing, refresh tokens expire after 7 days and automatic upload would stop.
-- Put a `Remote` trait under `sync.rs` (folder, Drive) so validation, tombstones and conflict rules are shared.
-- Upload blobs first, manifests last. Resumable uploads, retry with backoff, offline queue.
-- Verify hashes after download. Treat Drive content as hostile.
-- UI: Connect, account, space used, last successful upload, pause, Disconnect (revoke). Handle full storage.
-- Optional encryption, with a plain warning that a lost password means lost backups.
+- [x] Put a `Remote` trait under `sync.rs` (folder, Drive) so validation, tombstones and conflict rules are shared.
+- [x] Upload blobs first, manifests last. Resumable uploads, retry with backoff, offline queue.
+- [x] Verify hashes after download. Treat Drive content as hostile.
+- [x] UI: Connect, account, space used, last successful upload, pause, Disconnect (revoke). Handle full storage.
+- [x] Optional encryption, with a plain warning that a lost password means lost backups.
 - **Owner does this by hand:** create the Google Cloud project, enable the Drive API, create a "Desktop app" client, publish the consent screen.
 
 **Gate:** two PCs sync through one account; a conflict keeps both; pulling the network mid-upload corrupts nothing; still connected after 8 days.

@@ -270,6 +270,26 @@
             <div id="sync-result" class="health-result hidden"></div>
           </div>
           <div class="glass-card">
+            <div class="health-icon ok">☁</div>
+            <h2>Google Drive Sync (drive.file)</h2>
+            <p class="muted">Scoped strictly to files SlotOne creates. Refresh tokens stay in your OS credential store.</p>
+            <div class="settings-row">
+              <input id="drive-client-id-input" class="input" type="text" placeholder="Desktop OAuth Client ID (or SLOTONE_DRIVE_CLIENT_ID)" />
+            </div>
+            <p id="drive-status-text" class="muted">Not connected.</p>
+            <div class="settings-row">
+              <button id="btn-drive-connect" class="btn-coral" type="button">Connect Google Drive</button>
+              <button id="btn-drive-sync" class="btn-glass-sm hidden" type="button">Sync Now</button>
+              <button id="btn-drive-pause" class="btn-glass-sm hidden" type="button">Pause</button>
+              <button id="btn-drive-disconnect" class="btn-glass-sm hidden" type="button">Disconnect</button>
+            </div>
+            <label class="toggle-row">
+              <input id="chk-drive-encrypt" type="checkbox" />
+              <span>Require backup encryption before upload (lost password = lost backups)</span>
+            </label>
+            <div id="drive-result" class="health-result hidden"></div>
+          </div>
+          <div class="glass-card">
             <div class="health-icon ok">✓</div>
             <h2>SHA-256 Integrity Audit</h2>
             <p class="muted">Decompress every Zstd blob in the local vault and verify its exact SHA-256 digest.</p>
