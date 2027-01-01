@@ -1400,6 +1400,7 @@
     else pt.classList.add("hidden");
 
     document.getElementById("btn-drawer-play").classList.toggle("hidden", !g.canPlay);
+    syncHealthyRestoreButtons(g);
     document.getElementById("btn-drawer-fav").textContent = g.favorite ? "★ Favorited" : "☆ Favorite";
     document.getElementById("btn-drawer-snapshot").classList.toggle("hidden", g.hasSave === false);
     document.getElementById("btn-drawer-link-exe").textContent = g.canPlay ? "Change .exe" : "Link .exe";
@@ -1529,7 +1530,11 @@
       const data = await ipc("history", { gameId: g.gameId });
       const snaps = data.snapshots || [];
       document.getElementById("dtab-snap-count").textContent = String(snaps.length);
+      const latestHealthy = snaps.find((s) => !snapshotHealthWarning(s));
+      g.lastHealthySnapshotId = latestHealthy ? latestHealthy.id : null;
+      g.lastHealthySnapshotUtc = latestHealthy ? latestHealthy.created_utc : null;
       if (selectedGame && selectedGame.gameId === g.gameId) {
+        syncHealthyRestoreButtons(g);
         syncDrawerHealthBanner(g, snaps);
       }
       if (!snaps.length) {
@@ -1573,21 +1578,21 @@
           lp.textContent = "▶ Load & Play";
           lp.title = "Safely backs up current save, goes back to this save, and launches the game";
           lp.addEventListener("click", async () => {
-            try {
-              const rep = await ipc("restore_and_play", { gameId: g.gameId, snapshotId: s.id });
-              showToast(rep.launched ? `Restored ${rep.report.restored_files} file(s) & launching ${g.gameName}!` : `Restored ${rep.report.restored_files} file(s).`);
-              await loadHistory(g);
-            } catch (err) { showToast(`Load & Play failed: ${err.message}`); }
+            if (warn) {
+              openFlaggedRestoreDialog({ game: g, snap: s, warning: warn, mode: "restore_and_play" });
+              return;
+            }
+            await runRestoreAction(g, s.id, "restore_and_play", false);
           });
           actions.appendChild(lp);
         }
         const rb = document.createElement("button"); rb.type = "button"; rb.className = "btn-glass-sm btn-compact"; rb.textContent = "Go back to this save";
         rb.addEventListener("click", async () => {
-          try {
-            const rep = await ipc("restore", { gameId: g.gameId, snapshotId: s.id });
-            showToast(`Went back to save (${rep.report.restored_files} file(s); previous save backed up safely).`);
-            await loadHistory(g);
-          } catch (err) { showToast(`Could not go back to save: ${err.message}`); }
+          if (warn) {
+            openFlaggedRestoreDialog({ game: g, snap: s, warning: warn, mode: "restore" });
+            return;
+          }
+          await runRestoreAction(g, s.id, "restore", false);
         });
         const pb = document.createElement("button"); pb.type = "button"; pb.className = "btn-glass-sm btn-compact";
         pb.textContent = s.pinned ? "Unpin" : "Pin";
@@ -1912,6 +1917,73 @@
   document.getElementById("art-status-pill").addEventListener("click", () => switchView("settings"));
   document.getElementById("btn-theme").addEventListener("click", () => {
     document.documentElement.dataset.theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  });
+
+  let pendingFlaggedRestore = null;
+
+  function syncHealthyRestoreButtons(g) {
+    const hasHealthy = Boolean(g && g.lastHealthySnapshotId);
+    document.getElementById("btn-drawer-restore-healthy").classList.toggle("hidden", !hasHealthy);
+    document.getElementById("btn-drawer-load-healthy").classList.toggle("hidden", !(g && g.canPlay && hasHealthy));
+  }
+
+  async function runRestoreAction(g, snapshotId, mode, confirmFlagged) {
+    const payload = { gameId: g.gameId };
+    if (snapshotId) payload.snapshotId = snapshotId;
+    if (confirmFlagged) payload.confirmFlagged = true;
+    try {
+      const rep = await ipc(mode, payload);
+      if (mode === "restore_and_play") {
+        showToast(rep.launched ? `Restored ${rep.report.restored_files} file(s) & launching ${g.gameName}!` : `Restored ${rep.report.restored_files} file(s).`);
+      } else {
+        showToast(`Went back to save (${rep.report.restored_files} file(s); previous save backed up safely).`);
+      }
+      await loadHistory(g);
+    } catch (err) {
+      showToast(mode === "restore_and_play" ? `Load & Play failed: ${err.message}` : `Could not go back to save: ${err.message}`);
+    }
+  }
+
+  function openFlaggedRestoreDialog({ game, snap, warning, mode }) {
+    pendingFlaggedRestore = { game, snap, mode };
+    const dlg = document.getElementById("flagged-restore-dialog");
+    const desc = document.getElementById("flagged-restore-desc");
+    const warnEl = document.getElementById("flagged-restore-warn");
+    const metaEl = document.getElementById("flagged-restore-meta");
+    const useHealthyBtn = document.getElementById("btn-flagged-use-healthy");
+    desc.textContent = mode === "restore_and_play"
+      ? `You are about to load and launch ${game.gameName} with a flagged backup.`
+      : `You are about to go back to a flagged backup for ${game.gameName}.`;
+    warnEl.textContent = formatBackupWarningForPlayer(warning, snap);
+    metaEl.textContent = `Selected backup: ${snap.created_utc.replace("T", " ").replace("Z", " UTC")} · ${pluralFiles(snap.file_count)} · ${formatBytes(snap.total_bytes)}`;
+    useHealthyBtn.classList.toggle("hidden", !game.lastHealthySnapshotId);
+    dlg.showModal();
+  }
+
+  document.getElementById("btn-flagged-cancel").addEventListener("click", () => {
+    pendingFlaggedRestore = null;
+    document.getElementById("flagged-restore-dialog").close();
+  });
+  document.getElementById("btn-flagged-use-healthy").addEventListener("click", async () => {
+    const p = pendingFlaggedRestore;
+    pendingFlaggedRestore = null;
+    document.getElementById("flagged-restore-dialog").close();
+    if (p) await runRestoreAction(p.game, null, p.mode, false);
+  });
+  document.getElementById("btn-flagged-confirm").addEventListener("click", async () => {
+    const p = pendingFlaggedRestore;
+    pendingFlaggedRestore = null;
+    document.getElementById("flagged-restore-dialog").close();
+    if (p) await runRestoreAction(p.game, p.snap.id, p.mode, true);
+  });
+
+  document.getElementById("btn-drawer-restore-healthy").addEventListener("click", async () => {
+    if (!selectedGame) return;
+    await runRestoreAction(selectedGame, null, "restore", false);
+  });
+  document.getElementById("btn-drawer-load-healthy").addEventListener("click", async () => {
+    if (!selectedGame) return;
+    await runRestoreAction(selectedGame, null, "restore_and_play", false);
   });
 
   document.getElementById("btn-close-drawer").addEventListener("click", closeDrawer);
