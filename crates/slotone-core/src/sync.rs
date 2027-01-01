@@ -23,12 +23,20 @@ pub struct SyncConflict {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncSkippedGame {
+    pub game_id: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncReport {
     pub pushed_snapshots: usize,
     pub pulled_snapshots: usize,
     pub pushed_blobs: usize,
     pub pulled_blobs: usize,
     pub conflicts: Vec<SyncConflict>,
+    #[serde(default)]
+    pub skipped_games: Vec<SyncSkippedGame>,
 }
 
 /// Pure-Rust, conflict-safe bidirectional vault sync over any shared folder
@@ -65,6 +73,7 @@ pub fn sync_vaults_cancellable(
     let mut pushed_snapshots = 0usize;
     let mut pulled_snapshots = 0usize;
     let mut conflicts = Vec::new();
+    let mut skipped_games = Vec::new();
 
     // 1. Validate and load all snapshot manifests, tombstones & blob indexes BEFORE writing a single byte!
     let mut local_blobs = local.validated_blob_index()?;
@@ -73,33 +82,60 @@ pub fn sync_vaults_cancellable(
     let remote_tombstones = remote.load_all_tombstones()?;
 
     let mut game_ids: BTreeSet<String> = BTreeSet::new();
-    for g in local.list_game_ids()? {
-        validate_vault_id(&g)?;
+    for g in local
+        .list_game_ids()?
+        .into_iter()
+        .chain(remote.list_game_ids()?)
+        .chain(local_tombstones.keys().cloned())
+        .chain(remote_tombstones.keys().cloned())
+    {
+        if let Err(e) = validate_vault_id(&g) {
+            if !skipped_games
+                .iter()
+                .any(|s: &SyncSkippedGame| s.game_id == g)
+            {
+                skipped_games.push(SyncSkippedGame {
+                    game_id: g,
+                    reason: format!("Invalid game ID: {e}"),
+                });
+            }
+            continue;
+        }
         game_ids.insert(g);
-    }
-    for g in remote.list_game_ids()? {
-        validate_vault_id(&g)?;
-        game_ids.insert(g);
-    }
-    for g in local_tombstones.keys().chain(remote_tombstones.keys()) {
-        validate_vault_id(g)?;
-        game_ids.insert(g.clone());
     }
 
     let mut per_game: BTreeMap<String, (Vec<SnapshotMeta>, Vec<SnapshotMeta>)> = BTreeMap::new();
     for gid in &game_ids {
-        let l_snaps = local.list_snapshots(gid)?;
-        let r_snaps = remote.list_snapshots(gid)?;
+        let l_snaps = match local.list_snapshots(gid) {
+            Ok(s) => s,
+            Err(e) => {
+                skipped_games.push(SyncSkippedGame {
+                    game_id: gid.clone(),
+                    reason: format!("Local manifest error: {e}"),
+                });
+                continue;
+            }
+        };
+        let r_snaps = match remote.list_snapshots(gid) {
+            Ok(s) => s,
+            Err(e) => {
+                skipped_games.push(SyncSkippedGame {
+                    game_id: gid.clone(),
+                    reason: format!("Remote manifest error: {e}"),
+                });
+                continue;
+            }
+        };
         per_game.insert(gid.clone(), (l_snaps, r_snaps));
     }
 
-    // Build validated union of deletion tombstones across both vaults.
+    // Build validated union of deletion tombstones across non-skipped games.
     if cancel.load(Ordering::Relaxed) {
         return Err(SlotOneError::Cancelled);
     }
     let mut merged_tombstones: BTreeMap<String, BTreeMap<String, DeletionTombstone>> =
         BTreeMap::new();
-    for gid in &game_ids {
+    for gid in per_game.keys() {
         let mut combined: BTreeMap<String, DeletionTombstone> = BTreeMap::new();
         for src in [local_tombstones.get(gid), remote_tombstones.get(gid)]
             .into_iter()
@@ -264,6 +300,7 @@ pub fn sync_vaults_cancellable(
         pushed_blobs,
         pulled_blobs,
         conflicts,
+        skipped_games,
     })
 }
 
