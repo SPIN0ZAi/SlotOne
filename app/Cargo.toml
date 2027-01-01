@@ -12,10 +12,13 @@ name = "slotone"
 path = "src/main.rs"
 
 [dependencies]
+getrandom = "0.2"
+keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service"] }
 notify-debouncer-full = "0.5"
 rfd = "0.18"
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 slotone-core = { path = "../crates/slotone-core" }
 sysinfo = "0.33"
 tao = "0.37"
