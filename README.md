@@ -222,7 +222,7 @@ cargo build --release
 ```
 
 ### Engineering Guarantees
-- `#![forbid(unsafe_code)]` across the entire `slotone-core` crate (verified by `proptest` invariants and `cargo-fuzz` parser harnesses for YAML manifests, `SnapshotMeta` JSON, and save archives)
+- `#![forbid(unsafe_code)]` across the entire `slotone-core` crate (verified by `proptest` invariants and `cargo-fuzz` libFuzzer+ASan runs on Linux via `.github/workflows/fuzz.yml` for YAML manifests, `SnapshotMeta` JSON, and save archives)
 - Atomic unique temp-file (`PID + seq`) + `sync_all` + rename writes and advisory OS vault locks (`.slotone.lock`) across every blob, snapshot manifest, telemetry write, and restored file
 - Single-pass SHA-256 + Zstd `put_file` streaming with source size/mtime stability verification (zero TOCTOU blob corruption)
 - Staged atomic folder-swap snapshot restore with SHA-256 pre-verification, stale-file cleanup, automatic cross-PC user-profile path resolution, and explicit `"Close the game first"` protection (`SlotOneError::SaveInUse` + active-session check) when a game is running or holds a locked save file on Windows

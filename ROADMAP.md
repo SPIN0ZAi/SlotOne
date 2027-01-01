@@ -21,7 +21,7 @@ Phase 1 of the old roadmap is in (PRs #8 to #18). Checked independently on Linux
 - [x] Restore swaps folders. On Windows, test with the game running and with a locked file, and say "Close the game first".
 - [x] A junction save folder survives restore (Windows test).
 - [x] One tampered manifest stops the whole sync. Skip and report that game, continue the rest.
-- [ ] Run each fuzz target and record how long it ran.
+- [x] Run each fuzz target and record how long it ran. (`manifest`: 638,172 runs in 31s; `snapshot_meta`: 2,558,129 runs in 31s; `archive`: 55,091 runs in 31s via Linux `fuzz-smoke` CI run `53071330495`, 0 crashes.)
 
 **Gate:** the above pass on Windows.
 
