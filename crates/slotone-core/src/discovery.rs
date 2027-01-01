@@ -182,6 +182,9 @@ pub fn resolve_windows_documents_from(
             expanded = expanded.replace("%OneDrive%", od).replace("%ONEDRIVE%", od);
         }
         if !expanded.contains('%') {
+            if !cfg!(windows) {
+                expanded = expanded.replace('\\', "/");
+            }
             return PathBuf::from(expanded);
         }
     }
