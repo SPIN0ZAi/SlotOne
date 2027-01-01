@@ -25,6 +25,8 @@ pub struct AppSettings {
     pub custom_game_exes: HashMap<String, String>,
     #[serde(default)]
     pub sidebar_collapsed: bool,
+    #[serde(default)]
+    pub auto_backup_enabled: bool,
 }
 
 impl AppSettings {
