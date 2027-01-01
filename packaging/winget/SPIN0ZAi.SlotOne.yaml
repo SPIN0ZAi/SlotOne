@@ -1,0 +1,19 @@
+PackageIdentifier: SPIN0ZAi.SlotOne
+PackageVersion: 0.1.0
+PackageLocale: en-US
+Publisher: Soulaimane Ben Louaret (SPIN0ZAi)
+PackageName: SlotOne
+License: MIT
+ShortDescription: Content-addressed game save time machine with verified atomic restore, Drive sync, and Save Finder.
+PackageUrl: https://github.com/SPIN0ZAi/SlotOne
+Installers:
+  - Architecture: x64
+    InstallerType: zip
+    NestedInstallerType: portable
+    NestedInstallerFiles:
+      - RelativeFilePath: slotone.exe
+        PortableCommandAlias: slotone
+    InstallerUrl: https://github.com/SPIN0ZAi/SlotOne/releases/download/v0.1.0/slotone-windows-x86_64.zip
+    InstallerSha256: REPLACE_WITH_SHA256_FROM_RELEASE
+ManifestType: singleton
+ManifestVersion: 1.6.0

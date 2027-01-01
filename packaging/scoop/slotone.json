@@ -1,0 +1,27 @@
+{
+  "version": "0.1.0",
+  "description": "Content-addressed game save time machine with Liquid Glass desktop UI & full CLI parity",
+  "homepage": "https://github.com/SPIN0ZAi/SlotOne",
+  "license": "MIT",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/SPIN0ZAi/SlotOne/releases/download/v0.1.0/slotone-windows-x86_64.zip",
+      "hash": "REPLACE_WITH_SHA256_FROM_RELEASE"
+    }
+  },
+  "bin": "slotone.exe",
+  "shortcuts": [
+    [
+      "slotone.exe",
+      "SlotOne"
+    ]
+  ],
+  "checkver": "github",
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/SPIN0ZAi/SlotOne/releases/download/v$version/slotone-windows-x86_64.zip"
+      }
+    }
+  }
+}

@@ -138,8 +138,8 @@ No source has a save for every game. The promise is: **search everywhere allowed
 - [x] Format-day wizard that test-restores before saying "safe", named playthroughs and branches, before-mod snapshot, shareable progress card, Spanish, French and Arabic.
 
 ## Phase 8: ship and get noticed
-- Signed installer and portable zip from CI (apply to [SignPath Foundation](https://signpath.org/terms)), winget, Scoop.
-- README with a 15-second GIF: delete a save, get it back.
-- `docs/adr/`, threat model, contributing guide, good first issues, honest benchmark.
-- Study [Hoard](https://github.com/rleeon/hoard), which also does automatic versioned saves. It is AGPL: ideas only, no code. Stand out on verified restore, format day and safe save trials.
-- Show HN, r/rust, r/pcgaming, r/SteamDeck, following their rules.
+- [x] Portable zip release workflow (`.github/workflows/release.yml`), `winget` & `Scoop` manifest templates (`packaging/`). *(Manual owner step: apply to [SignPath Foundation](https://signpath.org/terms) for Authenticode signing.)*
+- README with a 15-second GIF: delete a save, get it back *(owner manual recording)*.
+- [x] `docs/adr/`, threat model (`docs/THREAT_MODEL.md`), contributing guide (`CONTRIBUTING.md`), good first issues, honest benchmark (`docs/BENCHMARKS.md`).
+- [x] Studied [Hoard](https://github.com/rleeon/hoard) positioning (clean-room MIT; differentiated on verified restore, format-day test-restore, and safe save trials).
+- Show HN, r/rust, r/pcgaming, r/SteamDeck, following their rules *(owner manual launch)*.

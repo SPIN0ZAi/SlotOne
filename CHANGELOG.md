@@ -4,6 +4,9 @@ All notable changes to SlotOne are documented here.
 
 ## Unreleased
 
+### Added (Roadmap v2 — Phase 8: Ship & Get Noticed)
+- **Release Workflow, Packaging & Docs (PRs #49, #50):** Added `.github/workflows/release.yml` (Windows zip + Linux tarball + `SHA256SUMS.txt`), `packaging/scoop/slotone.json`, `packaging/winget/SPIN0ZAi.SlotOne.yaml`, `docs/adr/0001..0003`, `docs/THREAT_MODEL.md`, `docs/BENCHMARKS.md`, and `CONTRIBUTING.md`.
+
 ### Added (Roadmap v2 — Phase 7: Features Players Need)
 - **Shareable Progress Card & ES/FR/AR i18n (PR #48):** Added `#btn-drawer-share-card` + `#share-card-dialog` and `app/static/modules/i18n.js` supporting English, Spanish (`es`), French (`fr`), and Arabic (`ar` with automatic `dir="rtl"`).
 - **Format-Day Test-Restore Wizard & Conflict Compare UI (PR #47):** Added `rescue_test_restore` IPC (extracts & verifies Rescue Pack checksums in an isolated temp directory before declaring safe to format) and `compare_conflict` + `#conflict-compare-dialog` side-by-side compare modal.

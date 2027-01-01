@@ -1,0 +1,70 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release
+      - name: Package Windows portable zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/slotone-windows-x86_64 | Out-Null
+          Copy-Item target/release/slotone.exe dist/slotone-windows-x86_64/
+          Copy-Item README.md, LICENSE dist/slotone-windows-x86_64/ -ErrorAction SilentlyContinue
+          Compress-Archive -Path dist/slotone-windows-x86_64/* -DestinationPath dist/slotone-windows-x86_64.zip -Force
+          Get-FileHash dist/slotone-windows-x86_64.zip -Algorithm SHA256 | Format-List
+      - uses: actions/upload-artifact@v4
+        with:
+          name: slotone-windows-x86_64
+          path: dist/slotone-windows-x86_64.zip
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release
+      - name: Package Linux tarball
+        run: |
+          mkdir -p dist/slotone-linux-x86_64
+          cp target/release/slotone dist/slotone-linux-x86_64/
+          cp README.md dist/slotone-linux-x86_64/ || true
+          tar -C dist -czf dist/slotone-linux-x86_64.tar.gz slotone-linux-x86_64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: slotone-linux-x86_64
+          path: dist/slotone-linux-x86_64.tar.gz
+
+  publish-release:
+    needs: [build-windows, build-linux]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Generate SHA256SUMS.txt
+        run: |
+          mkdir -p release-files
+          cp artifacts/*/* release-files/
+          (cd release-files && sha256sum * > SHA256SUMS.txt)
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: release-files/*
+          generate_release_notes: true
