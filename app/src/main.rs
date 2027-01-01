@@ -1,6 +1,7 @@
 mod artwork;
 mod auto_backup;
 mod community;
+mod drive_auth;
 mod manifest_sync;
 mod nxm;
 mod telemetry;
