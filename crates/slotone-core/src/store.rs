@@ -60,6 +60,9 @@ pub struct SnapshotMeta {
     /// Additive field (defaults to `None` on legacy v1 snapshot manifests).
     #[serde(default)]
     pub portable_root: Option<String>,
+    /// Optional named playthrough or branch label (e.g. `"NG+2"`, `"pre-mod"`).
+    #[serde(default)]
+    pub branch: Option<String>,
     /// Unix timestamp of the last explicit pin/unpin mutation for sync conflict resolution.
     #[serde(default)]
     pub pinned_updated_unix: u64,

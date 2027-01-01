@@ -42,6 +42,32 @@ pub fn create_snapshot(
     note: Option<String>,
     skip_if_unchanged: bool,
 ) -> Result<(SnapshotMeta, bool)> {
+    create_snapshot_on_branch(
+        vault,
+        game_id,
+        game_name,
+        source_kind,
+        source_root,
+        note,
+        skip_if_unchanged,
+        None,
+        false,
+    )
+}
+
+/// Capture a snapshot tagged with an optional named playthrough `branch` and `pinned` flag.
+#[allow(clippy::too_many_arguments)]
+pub fn create_snapshot_on_branch(
+    vault: &Vault,
+    game_id: &str,
+    game_name: &str,
+    source_kind: &str,
+    source_root: &Path,
+    note: Option<String>,
+    skip_if_unchanged: bool,
+    branch: Option<String>,
+    pinned: bool,
+) -> Result<(SnapshotMeta, bool)> {
     validate_vault_id(game_id)?;
     if !source_root.exists() {
         return Err(SlotOneError::GameNotFound(
@@ -98,6 +124,9 @@ pub fn create_snapshot(
     };
 
     let clean_note = note.filter(|s| !s.trim().is_empty());
+    let clean_branch = branch
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     let meta = SnapshotMeta {
         id,
         game_id: game_id.to_string(),
@@ -107,10 +136,10 @@ pub fn create_snapshot(
         created_unix: now,
         created_utc: format_unix_utc(now),
         device: current_device_name(),
-        pinned_updated_unix: 0,
+        pinned_updated_unix: if pinned { now } else { 0 },
         note_updated_unix: if clean_note.is_some() { now } else { 0 },
         note: clean_note,
-        pinned: false,
+        pinned,
         parent_snapshot_id,
         file_count: files.len(),
         total_bytes,
@@ -119,6 +148,7 @@ pub fn create_snapshot(
         tree_hash,
         health_warning,
         portable_root,
+        branch: clean_branch,
     };
 
     vault.write_snapshot(&meta)?;

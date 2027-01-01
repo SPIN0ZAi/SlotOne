@@ -9,10 +9,10 @@ use serde_json::{Value, json};
 use slotone_core::discovery::list_save_files;
 use slotone_core::{
     CustomGamesFile, InstalledGame, LaunchTarget, SnapshotMeta, Vault, apply_save_install,
-    create_snapshot, discover_installed_games, export_rescue_pack, format_bytes, format_unix_utc,
-    inspect_rescue_pack, inspect_save_install, launch_game_target, link_save_to_game,
-    make_custom_game, normalize_match_key, restore_rescue_pack, restore_snapshot, scan_all,
-    sync_vault_with_remote, sync_vaults_cancellable,
+    create_snapshot_on_branch, discover_installed_games, export_rescue_pack, format_bytes,
+    format_unix_utc, inspect_rescue_pack, inspect_save_install, launch_game_target,
+    link_save_to_game, make_custom_game, normalize_match_key, restore_rescue_pack,
+    restore_snapshot, scan_all, sync_vault_with_remote, sync_vaults_cancellable,
 };
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
@@ -1636,9 +1636,24 @@ fn handle_ipc_parsed(msg: &Value, ctx: &UiContext, cancel: &AtomicBool) -> Value
                 .get("note")
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string());
-            let (meta, created) =
-                create_snapshot(&ctx.vault, gid, name, kind, Path::new(path), note, true)
-                    .map_err(|e| e.to_string())?;
+            let branch = msg
+                .get("branch")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let pinned = msg.get("pinned").and_then(|v| v.as_bool()).unwrap_or(false);
+            let skip_if_unchanged = !pinned && branch.is_none();
+            let (meta, created) = create_snapshot_on_branch(
+                &ctx.vault,
+                gid,
+                name,
+                kind,
+                Path::new(path),
+                note,
+                skip_if_unchanged,
+                branch,
+                pinned,
+            )
+            .map_err(|e| e.to_string())?;
             Ok(json!({ "snapshot": meta, "created": created }))
         }
         "restore" => {

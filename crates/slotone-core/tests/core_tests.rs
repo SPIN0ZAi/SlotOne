@@ -1405,6 +1405,7 @@ fn cross_pc_restore_remaps_source_root_paths() {
         tree_hash: tree_hash.clone(),
         health_warning: None,
         portable_root: Some("{winDocuments}/MyRPG".into()),
+        branch: None,
         pinned_updated_unix: 0,
         note_updated_unix: 0,
     };
@@ -2241,4 +2242,36 @@ fn windows_and_proton_paths_map_bidirectionally() {
         mapped_win.to_string_lossy().replace('\\', "/"),
         "C:/Users/Bob/AppData/Roaming/EldenRing/76561198000000000"
     );
+}
+
+#[test]
+fn named_playthrough_branches_and_before_mod_snapshot_persist() {
+    use slotone_core::create_snapshot_on_branch;
+
+    let tmp = tempdir().unwrap();
+    let vault = Vault::open(tmp.path().join("vault")).unwrap();
+    let save_dir = tmp.path().join("save");
+    fs::create_dir_all(&save_dir).unwrap();
+    fs::write(save_dir.join("slot.sav"), b"vanilla-save").unwrap();
+
+    let (pre_mod, created) = create_snapshot_on_branch(
+        &vault,
+        "skyrim",
+        "Skyrim",
+        "steam",
+        &save_dir,
+        Some("Before-Mod Snapshot".into()),
+        false,
+        Some("pre-mod".into()),
+        true,
+    )
+    .unwrap();
+    assert!(created);
+    assert!(pre_mod.pinned);
+    assert_eq!(pre_mod.branch.as_deref(), Some("pre-mod"));
+
+    let snaps = vault.list_snapshots("skyrim").unwrap();
+    assert_eq!(snaps.len(), 1);
+    assert_eq!(snaps[0].branch.as_deref(), Some("pre-mod"));
+    assert!(snaps[0].pinned);
 }
