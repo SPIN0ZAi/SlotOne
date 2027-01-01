@@ -1952,8 +1952,11 @@ fn handle_ipc_parsed(msg: &Value, ctx: &UiContext, cancel: &AtomicBool) -> Value
                 .unwrap_or("")
                 .to_string();
             let name = msg
-                .get("gameName")
+                .get("query")
                 .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| msg.get("gameName").and_then(|v| v.as_str()))
                 .unwrap_or("")
                 .to_string();
             let kind = msg
