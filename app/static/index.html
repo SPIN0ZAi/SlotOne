@@ -512,6 +512,10 @@
           <button class="chip comm-filter" data-tag="new-game-plus" type="button">New Game+</button>
           <button class="chip comm-filter" data-tag="starter" type="button">Starter</button>
         </div>
+        <div id="comm-trial-banner" class="health-result hidden" style="margin:8px 0;display:flex;align-items:center;justify-content:space-between;gap:10px;">
+          <span id="comm-trial-text"></span>
+          <button id="btn-comm-trial-undo" class="btn-coral" type="button" style="padding:5px 11px;font-size:12px;">Back to my save</button>
+        </div>
         <div id="comm-status" class="muted" style="font-size:12px;margin:8px 0;"></div>
         <div id="comm-list" class="comm-list"></div>
       </div>
@@ -653,6 +657,9 @@
       <div id="install-reasons" class="install-chips"></div>
       <div id="install-dest-path" class="install-dest"></div>
       <div class="rescue-preview-list" id="install-file-list"></div>
+      <div id="install-safety-warnings" class="health-result" style="margin:8px 0;font-size:11.5px;">
+        <strong>Cloud Guard &amp; Online Safety:</strong> Steam Cloud may put your old save back after you close the game — pause Steam Cloud in Steam Properties → General before testing. Do not use downloaded saves in online/multiplayer modes (ban risk).
+      </div>
       <label class="install-check">
         <input id="install-safety-check" type="checkbox" checked />
         <span>Back up my existing save into the Vault first (recommended — 1-click undo)</span>

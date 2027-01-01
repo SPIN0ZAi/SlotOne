@@ -261,15 +261,23 @@
         meta.textContent = `${formatBytes(r.bytes_installed)} written → ${r.target_path}`;
         done.append(title, meta);
         if (r.safety_snapshot_id) {
+          saveActiveTrial(r.game_id, r.game_name, r.safety_snapshot_id);
+          if (selectedGame && selectedGame.gameId === r.game_id) {
+            renderTrialBanner(selectedGame);
+          }
           const undoRow = document.createElement("div");
           undoRow.style.marginTop = "10px";
           const undoBtn = document.createElement("button");
           undoBtn.type = "button";
           undoBtn.className = "btn-glass-sm";
-          undoBtn.textContent = "Undo & Restore Original Save";
+          undoBtn.textContent = "Back to my save";
           undoBtn.addEventListener("click", async () => {
             try {
               await ipc("restore", { gameId: r.game_id, snapshotId: r.safety_snapshot_id });
+              clearActiveTrial(r.game_id);
+              if (selectedGame && selectedGame.gameId === r.game_id) {
+                renderTrialBanner(selectedGame);
+              }
               showToast(`Restored original save for ${r.game_name}.`);
               undoBtn.disabled = true;
               undoBtn.textContent = "Original Restored ✓";
@@ -308,6 +316,46 @@
   let loadedCommunityGameId = null;
   let lastCommunityResult = null;
   let activeCommTag = "all";
+
+  function loadActiveTrials() {
+    try {
+      return JSON.parse(localStorage.getItem("slotone.activeTrials") || "{}");
+    } catch (_) { return {}; }
+  }
+  function saveActiveTrial(gameId, gameName, snapshotId) {
+    const trials = loadActiveTrials();
+    trials[gameId] = { gameName, snapshotId };
+    try { localStorage.setItem("slotone.activeTrials", JSON.stringify(trials)); } catch (_) {}
+  }
+  function clearActiveTrial(gameId) {
+    const trials = loadActiveTrials();
+    delete trials[gameId];
+    try { localStorage.setItem("slotone.activeTrials", JSON.stringify(trials)); } catch (_) {}
+  }
+  function renderTrialBanner(g) {
+    const banner = document.getElementById("comm-trial-banner");
+    const text = document.getElementById("comm-trial-text");
+    const btn = document.getElementById("btn-comm-trial-undo");
+    if (!banner || !text || !btn || !g) return;
+    const trial = loadActiveTrials()[g.gameId];
+    if (!trial) {
+      banner.classList.add("hidden");
+      return;
+    }
+    text.textContent = `Trial save active for ${g.gameName}. Your original save is backed up (${trial.snapshotId}).`;
+    banner.classList.remove("hidden");
+    btn.onclick = async () => {
+      try {
+        await ipc("restore", { gameId: g.gameId, snapshotId: trial.snapshotId });
+        clearActiveTrial(g.gameId);
+        renderTrialBanner(g);
+        showToast(`Restored your original save for ${g.gameName}!`);
+        await scan(false);
+      } catch (err) {
+        showToast(`Restore failed: ${err.message}`);
+      }
+    };
+  }
 
   function openInstallModal(sourcePath = null, targetGameId = null) {
     const dlg = document.getElementById("install-save-dialog");
@@ -455,6 +503,7 @@
 
   function renderCommunitySaves(g, result) {
     lastCommunityResult = result;
+    renderTrialBanner(g);
     const status = document.getElementById("comm-status");
     const list = document.getElementById("comm-list");
     list.replaceChildren();
@@ -534,9 +583,10 @@
       dlBtn.className = "btn-coral";
       dlBtn.style.padding = "5px 11px";
       dlBtn.style.fontSize = "11.5px";
-      dlBtn.textContent = "Install";
+      dlBtn.textContent = "Try Safely";
       dlBtn.addEventListener("click", () => {
         openInstallModal(null, g.hasSave !== false ? g.gameId : null);
+        document.getElementById("install-safety-check").checked = true;
         document.getElementById("install-busy").classList.remove("hidden");
         document.getElementById("install-busy-label").textContent = `Downloading from ${item.provider} & checking safety…`;
         ipc("download_community_save", {
