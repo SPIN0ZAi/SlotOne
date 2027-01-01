@@ -2128,3 +2128,80 @@ fn registry_saves_and_find_my_save_baseline_diff() {
     assert_eq!(candidates[0].suggested_name, "Brand New Game");
     assert_eq!(candidates[0].changed_files, 1);
 }
+
+/// Phase 4 Item 3: Tiered retention keeps all recent backups, then daily, weekly, monthly,
+/// plus every pinned backup and always the last healthy backup.
+#[test]
+fn tiered_retention_keeps_recent_daily_weekly_monthly_pinned_and_last_healthy() {
+    use slotone_core::{RetentionPolicy, SnapshotMeta};
+
+    let tmp = tempdir().unwrap();
+    let vault = Vault::open(tmp.path().join("vault")).unwrap();
+    let save_dir = tmp.path().join("save");
+    fs::create_dir_all(&save_dir).unwrap();
+    fs::write(save_dir.join("slot0.sav"), b"payload").unwrap();
+
+    let (base, _) =
+        create_snapshot(&vault, "rpg", "RPG", "custom", &save_dir, None, false).unwrap();
+    // Remove the initial snapshot file so we can seed deterministic timestamps
+    let base_file = vault
+        .try_game_snapshots_dir("rpg")
+        .unwrap()
+        .join(format!("{}.json", base.id));
+    fs::remove_file(base_file).unwrap();
+
+    let now: u64 = 1_800_000_000;
+    let day = 86_400u64;
+    let seed = |id: &str, age_secs: u64, pinned: bool| {
+        let mut m: SnapshotMeta = base.clone();
+        m.id = id.to_string();
+        m.created_unix = now - age_secs;
+        m.created_utc = slotone_core::format_unix_utc(m.created_unix);
+        m.pinned = pinned;
+        vault.write_snapshot(&m).unwrap();
+    };
+
+    // Recent (< 24h): all 3 kept
+    seed("r1", 60, false);
+    seed("r2", 3600, false);
+    seed("r3", 7200, false);
+
+    // Same day 2 days ago: only newest (d1) kept
+    seed("d1", 2 * day + 100, false);
+    seed("d2", 2 * day + 200, false);
+
+    // Same week 14 days ago (outside daily=7): only newest (w1) kept
+    seed("w1", 14 * day + 100, false);
+    seed("w2", 14 * day + 200, false);
+
+    // Same month 60 days ago (outside weekly=4): only newest (m1) kept
+    seed("m1", 60 * day + 100, false);
+    seed("m2", 60 * day + 200, false);
+
+    // Very old (400 days ago): pinned kept, unpinned pruned
+    seed("old_pin", 400 * day, true);
+    seed("old_drop", 400 * day + 100, false);
+
+    let policy = RetentionPolicy {
+        keep_recent: 2,
+        recent_window_secs: day,
+        keep_daily: 7,
+        keep_weekly: 4,
+        keep_monthly: 6,
+    };
+    let rep = vault.clean_tiered(&policy, now).unwrap();
+    assert_eq!(rep.snapshots_pruned, 4);
+
+    let kept_ids: Vec<String> = vault
+        .list_snapshots("rpg")
+        .unwrap()
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    for id in ["r1", "r2", "r3", "d1", "w1", "m1", "old_pin"] {
+        assert!(kept_ids.contains(&id.to_string()), "expected {id} kept");
+    }
+    for id in ["d2", "w2", "m2", "old_drop"] {
+        assert!(!kept_ids.contains(&id.to_string()), "expected {id} pruned");
+    }
+}

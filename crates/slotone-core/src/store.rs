@@ -146,6 +146,29 @@ pub struct CleanReport {
     pub bytes_reclaimed: u64,
 }
 
+/// Tiered retention policy: keep all recent backups, then daily, weekly, and monthly
+/// checkpoints, while never removing pinned backups or the last healthy backup.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RetentionPolicy {
+    pub keep_recent: usize,
+    pub recent_window_secs: u64,
+    pub keep_daily: usize,
+    pub keep_weekly: usize,
+    pub keep_monthly: usize,
+}
+
+impl Default for RetentionPolicy {
+    fn default() -> Self {
+        Self {
+            keep_recent: 5,
+            recent_window_secs: 86_400,
+            keep_daily: 7,
+            keep_weekly: 4,
+            keep_monthly: 6,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DeletionTombstone {
     pub game_id: String,
@@ -952,6 +975,96 @@ impl Vault {
                             game_id: gid.clone(),
                             snapshot_id: snap.id.clone(),
                             deleted_unix: now,
+                            device: device.clone(),
+                        },
+                    );
+                }
+            }
+            if !pruned_tombstones.is_empty() {
+                self.merge_game_tombstones(&gid, &pruned_tombstones)?;
+            }
+        }
+
+        let (blobs_removed, bytes_reclaimed) = self.gc_unreferenced_blobs(&live_blobs, None)?;
+
+        Ok(CleanReport {
+            snapshots_pruned,
+            blobs_removed,
+            bytes_reclaimed,
+        })
+    }
+
+    /// Prune snapshots according to a tiered `RetentionPolicy` (recent, daily, weekly, monthly),
+    /// recording deletion tombstones and never removing pinned backups or the last healthy backup.
+    pub fn clean_tiered(&self, policy: &RetentionPolicy, now_unix: u64) -> Result<CleanReport> {
+        let _lock = self.lock_exclusive()?;
+        let min_healthy = policy.keep_recent.max(1);
+        let day_secs = 86_400u64;
+        let daily_cutoff = (policy.keep_daily as u64).saturating_mul(day_secs);
+        let weekly_cutoff =
+            daily_cutoff.saturating_add((policy.keep_weekly as u64).saturating_mul(7 * day_secs));
+        let monthly_cutoff = weekly_cutoff
+            .saturating_add((policy.keep_monthly as u64).saturating_mul(30 * day_secs));
+
+        let mut snapshots_pruned = 0usize;
+        let mut live_blobs: BTreeSet<String> = BTreeSet::new();
+        let device = current_device_name();
+
+        for gid in self.list_game_ids()? {
+            let snaps = self.list_snapshots(&gid)?;
+            let mut healthy_kept = 0usize;
+            let mut unhealthy_kept = 0usize;
+            let mut daily_buckets = BTreeSet::new();
+            let mut weekly_buckets = BTreeSet::new();
+            let mut monthly_buckets = BTreeSet::new();
+            let mut pruned_tombstones = BTreeMap::new();
+
+            for snap in &snaps {
+                let age = now_unix.saturating_sub(snap.created_unix);
+                let day_b = snap.created_unix / day_secs;
+                let week_b = snap.created_unix / (7 * day_secs);
+                let month_b = snap.created_unix / (30 * day_secs);
+
+                let keep = if snap.pinned {
+                    true
+                } else if snap.is_healthy() {
+                    let take = if healthy_kept < min_healthy || age <= policy.recent_window_secs {
+                        true
+                    } else if age <= daily_cutoff {
+                        daily_buckets.insert(day_b)
+                    } else if age <= weekly_cutoff {
+                        weekly_buckets.insert(week_b)
+                    } else if age <= monthly_cutoff {
+                        monthly_buckets.insert(month_b)
+                    } else {
+                        false
+                    };
+                    if take {
+                        healthy_kept += 1;
+                        daily_buckets.insert(day_b);
+                        weekly_buckets.insert(week_b);
+                        monthly_buckets.insert(month_b);
+                    }
+                    take
+                } else if unhealthy_kept == 0 {
+                    unhealthy_kept += 1;
+                    true
+                } else {
+                    false
+                };
+
+                if keep {
+                    for f in &snap.files {
+                        live_blobs.insert(f.sha256.clone());
+                    }
+                } else if self.remove_snapshot_file(&gid, &snap.id)? {
+                    snapshots_pruned += 1;
+                    pruned_tombstones.insert(
+                        snap.id.clone(),
+                        DeletionTombstone {
+                            game_id: gid.clone(),
+                            snapshot_id: snap.id.clone(),
+                            deleted_unix: now_unix,
                             device: device.clone(),
                         },
                     );
