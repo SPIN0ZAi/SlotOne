@@ -96,6 +96,8 @@ pub(crate) fn assemble_frontend_html() -> String {
 #[derive(Debug)]
 enum UserEvent {
     EvalScript(String),
+    TrayShow,
+    TrayQuit,
 }
 
 type LocalGameInfo = (Option<String>, Option<String>, Option<u64>);
@@ -385,17 +387,58 @@ pub fn run_gui(
         .build(&window)
         .map_err(|e| e.to_string())?;
 
+    let tray_menu = tray_icon::menu::Menu::new();
+    let tray_show = tray_icon::menu::MenuItem::new("Open SlotOne", true, None);
+    let tray_quit = tray_icon::menu::MenuItem::new("Quit SlotOne", true, None);
+    let show_id = tray_show.id().clone();
+    let quit_id = tray_quit.id().clone();
+    let _ = tray_menu.append_items(&[&tray_show, &tray_quit]);
+    let tray_rgba = [232u8, 95, 96, 255].repeat(16 * 16);
+    let _tray_icon = tray_icon::Icon::from_rgba(tray_rgba, 16, 16)
+        .ok()
+        .and_then(|icon| {
+            tray_icon::TrayIconBuilder::new()
+                .with_menu(Box::new(tray_menu))
+                .with_tooltip("SlotOne — Save Time Machine")
+                .with_icon(icon)
+                .build()
+                .ok()
+        });
+    let tray_proxy = proxy.clone();
+    thread::spawn(move || {
+        let rx = tray_icon::menu::MenuEvent::receiver();
+        while let Ok(ev) = rx.recv() {
+            if ev.id == show_id {
+                let _ = tray_proxy.send_event(UserEvent::TrayShow);
+            } else if ev.id == quit_id {
+                let _ = tray_proxy.send_event(UserEvent::TrayQuit);
+            }
+        }
+    });
+
+    let close_settings_path = ctx.settings_path.clone();
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
             Event::UserEvent(UserEvent::EvalScript(script)) => {
                 let _ = webview.evaluate_script(&script);
             }
+            Event::UserEvent(UserEvent::TrayShow) => {
+                window.set_visible(true);
+                window.set_focus();
+            }
+            Event::UserEvent(UserEvent::TrayQuit) => {
+                *control_flow = ControlFlow::Exit;
+            }
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                *control_flow = ControlFlow::Exit;
+                if AppSettings::load(&close_settings_path).minimize_to_tray {
+                    window.set_visible(false);
+                } else {
+                    *control_flow = ControlFlow::Exit;
+                }
             }
             _ => {}
         }
@@ -1326,6 +1369,7 @@ fn handle_ipc_parsed(msg: &Value, ctx: &UiContext, cancel: &AtomicBool) -> Value
                 "gameInstallDirs": s.game_install_dirs,
                 "hiddenGames": hidden_games,
                 "autoBackupEnabled": s.auto_backup_enabled,
+                "minimizeToTray": s.minimize_to_tray,
             }))
         }
         "save_settings" => {
@@ -1333,6 +1377,9 @@ fn handle_ipc_parsed(msg: &Value, ctx: &UiContext, cancel: &AtomicBool) -> Value
             if let Some(on) = msg.get("autoBackupEnabled").and_then(|v| v.as_bool()) {
                 s.auto_backup_enabled = on;
                 ctx.auto_backup.set_enabled(on);
+            }
+            if let Some(tray) = msg.get("minimizeToTray").and_then(|v| v.as_bool()) {
+                s.minimize_to_tray = tray;
             }
             if let Some(key) = msg.get("steamgriddbApiKey").and_then(|v| v.as_str()) {
                 let t = key.trim();

@@ -86,9 +86,9 @@ Remove the endlessly rotating statistics rings. Honour reduced motion. Animate m
 **Gate:** a 30-game fixture set is detected, with no drive, home or system folder accepted.
 
 ## Phase 4: automatic backup
-- Opt-in tray app. Watch folders (`notify-debouncer-full`) and game processes (`sysinfo`).
-- Back up after writes settle and on game exit.
-- Keep all recent, then daily, weekly, monthly. Never remove the last healthy or a pinned backup.
+- [x] Opt-in tray app. Watch folders (`notify-debouncer-full`) and game processes (`sysinfo`).
+- [x] Back up after writes settle and on game exit.
+- [x] Keep all recent, then daily, weekly, monthly. Never remove the last healthy or a pinned backup.
 
 **Gate:** an hour of real play, restorable from several points, with no clicks.
 

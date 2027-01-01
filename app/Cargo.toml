@@ -19,6 +19,7 @@ serde_json = { workspace = true }
 slotone-core = { path = "../crates/slotone-core" }
 sysinfo = "0.33"
 tao = "0.37"
+tray-icon = "0.20"
 ureq = { version = "2.12", default-features = false, features = ["tls", "json"] }
 wry = { version = "0.57" }
 

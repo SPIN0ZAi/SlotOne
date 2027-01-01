@@ -27,6 +27,8 @@ pub struct AppSettings {
     pub sidebar_collapsed: bool,
     #[serde(default)]
     pub auto_backup_enabled: bool,
+    #[serde(default)]
+    pub minimize_to_tray: bool,
 }
 
 impl AppSettings {

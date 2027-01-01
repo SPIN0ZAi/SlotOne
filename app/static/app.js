@@ -1553,6 +1553,7 @@
       document.getElementById("sgdb-key-input").value = s.steamgriddbApiKey || "";
       document.getElementById("nexus-key-input").value = s.nexusApiKey || "";
       document.getElementById("chk-auto-backup").checked = Boolean(s.autoBackupEnabled);
+      document.getElementById("chk-minimize-tray").checked = Boolean(s.minimizeToTray);
       const nxmBtn = document.getElementById("btn-toggle-nxm");
       nxmBtn.textContent = s.nxmRegistered ? "Unregister nxm:// Handler" : "Register nxm:// Handler";
       nxmBtn.dataset.registered = s.nxmRegistered ? "1" : "0";
@@ -2029,6 +2030,12 @@
     try {
       await ipc("save_settings", { autoBackupEnabled: e.target.checked });
       showToast(e.target.checked ? "Automatic backup enabled." : "Automatic backup paused.");
+    } catch (err) { showToast(`Settings error: ${err.message}`); }
+  });
+  document.getElementById("chk-minimize-tray").addEventListener("change", async (e) => {
+    try {
+      await ipc("save_settings", { minimizeToTray: e.target.checked });
+      showToast(e.target.checked ? "Closing window will minimize to tray." : "Closing window will exit SlotOne.");
     } catch (err) { showToast(`Settings error: ${err.message}`); }
   });
 
