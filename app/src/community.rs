@@ -12,7 +12,7 @@ const INDEX_TTL_SECS: u64 = 6 * 3600;
 const MAX_DOWNLOAD_BYTES: u64 = 150 * 1024 * 1024;
 const USER_AGENT: &str = "SlotOne/0.1 (+https://github.com/SPIN0ZAi/SlotOne)";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CommunitySaveItem {
     pub id: String,
     pub provider: String,
@@ -28,6 +28,16 @@ pub struct CommunitySaveItem {
     pub gb_item_id: Option<u64>,
     pub file_name: Option<String>,
     pub note: Option<String>,
+    #[serde(default)]
+    pub platform: Option<String>,
+    #[serde(default)]
+    pub game_version: Option<String>,
+    #[serde(default)]
+    pub date: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub account_bound_warning: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -329,6 +339,7 @@ pub fn parse_nx_saves_index(
             } else {
                 Some("Matched by title".into())
             },
+            ..Default::default()
         });
         if out.len() >= 10 {
             break;
@@ -439,6 +450,7 @@ fn search_apollo(
                 gb_item_id: None,
                 file_name: Some(sanitize_download_filename(&format!("{serial}_{name}"))),
                 note: Some(format!("Verified Apollo DB {plat} title {serial}")),
+                ..Default::default()
             });
             if out.len() >= 8 {
                 return Ok(out);
@@ -494,6 +506,7 @@ fn search_pcsx2_repo(
             gb_item_id: None,
             file_name: Some(sanitize_download_filename(name)),
             note: Some("Community PCSX2 save file".into()),
+            ..Default::default()
         });
         if out.len() >= 6 {
             break;
@@ -648,6 +661,7 @@ fn search_gamebanana(game_title: &str) -> Result<Vec<CommunitySaveItem>, String>
             gb_item_id: Some(item_id),
             file_name: None,
             note: Some("Verified save-file submission (mods filtered out)".into()),
+            ..Default::default()
         });
         if out.len() >= 10 {
             break;
@@ -801,6 +815,7 @@ fn search_archive_org(game_title: &str) -> Result<Vec<CommunitySaveItem>, String
             gb_item_id: None,
             file_name: Some(sanitize_download_filename(fname)),
             note: Some("Public archive download".into()),
+            ..Default::default()
         });
         if out.len() >= 6 {
             break;
@@ -897,12 +912,109 @@ pub fn search_community_saves(
         Err(e) => notes.push(format!("Archive.org offline: {e}")),
     }
 
+    for item in &mut items {
+        enrich_community_item(item, source_kind);
+    }
+
     CommunitySearchResult {
         query: game_title.to_string(),
         items,
         providers_checked,
         notes,
     }
+}
+
+pub fn classify_save_tags(title: &str, category: &str, note: Option<&str>) -> Vec<String> {
+    let combined = format!(
+        "{} {} {}",
+        title.to_ascii_lowercase(),
+        category.to_ascii_lowercase(),
+        note.unwrap_or("").to_ascii_lowercase()
+    );
+    let mut tags = Vec::new();
+    if combined.contains("100%")
+        || combined.contains("all collectibles")
+        || combined.contains("completed")
+        || combined.contains("complete save")
+        || combined.contains("platinum")
+    {
+        tags.push("100%".into());
+    }
+    if combined.contains("final boss")
+        || combined.contains("before boss")
+        || combined.contains("endgame")
+        || combined.contains("point of no return")
+    {
+        tags.push("before-final-boss".into());
+    }
+    if combined.contains("new game+")
+        || combined.contains("new game plus")
+        || combined.contains("ng+")
+    {
+        tags.push("new-game-plus".into());
+    }
+    if combined.contains("starter")
+        || combined.contains("prologue")
+        || combined.contains("chapter 1")
+        || combined.contains("fresh start")
+    {
+        tags.push("starter".into());
+    }
+    tags
+}
+
+pub fn extract_game_version(text: &str) -> Option<String> {
+    for tok in text.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']' | ',')) {
+        let lower = tok.to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix('v')
+            && rest.chars().next().is_some_and(|c| c.is_ascii_digit())
+            && rest.contains('.')
+            && rest.len() <= 16
+        {
+            return Some(format!("v{rest}"));
+        }
+    }
+    None
+}
+
+pub fn has_account_bound_signal(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("steamid")
+        || lower.contains("steam id")
+        || lower.contains("account-bound")
+        || lower.contains("account bound")
+        || lower.contains("psn id")
+        || lower.contains("encrypted save")
+        || lower.contains("re-sign")
+        || lower.contains("resign")
+}
+
+pub fn enrich_community_item(item: &mut CommunitySaveItem, source_kind: &str) {
+    if item.platform.is_none() {
+        item.platform = Some(match source_kind {
+            "switch" => "Nintendo Switch".into(),
+            "ps2" => "PS2 (PCSX2)".into(),
+            "ps3" => "PS3 (RPCS3)".into(),
+            "ps4" => "PS4".into(),
+            "psp" => "PSP (PPSSPP)".into(),
+            "wiiu" => "Wii U (Cemu)".into(),
+            _ => "PC".into(),
+        });
+    }
+    if item.game_version.is_none() {
+        item.game_version = extract_game_version(&item.title)
+            .or_else(|| item.note.as_deref().and_then(extract_game_version));
+    }
+    if item.tags.is_empty() {
+        item.tags = classify_save_tags(&item.title, &item.category, item.note.as_deref());
+    }
+    let combined = format!(
+        "{} {} {}",
+        item.title,
+        item.provider,
+        item.note.as_deref().unwrap_or("")
+    );
+    item.account_bound_warning = has_account_bound_signal(&combined);
 }
 
 /// Download a file from an allowlisted HTTPS URL with size caps and atomic temp-file writes.
@@ -1052,5 +1164,30 @@ mod tests {
         server.join().unwrap();
         let err = res.expect_err("302 redirect to evil.example must be blocked");
         assert!(err.contains("Blocked redirect"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn enriches_save_finder_tags_version_platform_and_account_bound_warning() {
+        let mut item = CommunitySaveItem {
+            id: "test-1".into(),
+            provider: "GameBanana".into(),
+            title: "Elden Ring 100% NG+ Before Final Boss (v1.12.3)".into(),
+            author: "Tarnished".into(),
+            category: "Save".into(),
+            note: Some("Requires SteamID re-sign".into()),
+            ..Default::default()
+        };
+        enrich_community_item(&mut item, "steam");
+        assert_eq!(item.platform.as_deref(), Some("PC"));
+        assert_eq!(item.game_version.as_deref(), Some("v1.12.3"));
+        assert!(item.tags.contains(&"100%".to_string()));
+        assert!(item.tags.contains(&"new-game-plus".to_string()));
+        assert!(item.tags.contains(&"before-final-boss".to_string()));
+        assert!(item.account_bound_warning);
+
+        assert_eq!(
+            classify_save_tags("Starter Prologue Save", "Save", None),
+            vec!["starter".to_string()]
+        );
     }
 }

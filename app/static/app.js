@@ -306,6 +306,8 @@
   let installSourcePath = null;
   let installCandidates = [];
   let loadedCommunityGameId = null;
+  let lastCommunityResult = null;
+  let activeCommTag = "all";
 
   function openInstallModal(sourcePath = null, targetGameId = null) {
     const dlg = document.getElementById("install-save-dialog");
@@ -431,17 +433,19 @@
     }
   }
 
-  function loadCommunitySavesForGame(g, force = false) {
+  function loadCommunitySavesForGame(g, force = false, customQuery = "") {
     if (!g) return;
-    if (!force && loadedCommunityGameId === g.gameId) return;
+    if (!force && !customQuery && loadedCommunityGameId === g.gameId) return;
     loadedCommunityGameId = g.gameId;
     const status = document.getElementById("comm-status");
     const list = document.getElementById("comm-list");
-    status.textContent = `Searching GameBanana & open-source save repositories for ${g.gameName}…`;
+    const q = (customQuery || document.getElementById("comm-search-input")?.value || "").trim();
+    status.textContent = `Searching GameBanana & open-source save repositories for ${q || g.gameName}…`;
     list.replaceChildren();
     ipc("search_community_saves", {
       gameId: g.gameId,
       gameName: g.gameName,
+      query: q || null,
       sourceKind: g.sourceKind,
       externalId: g.externalId || null,
     }).catch((err) => {
@@ -450,14 +454,22 @@
   }
 
   function renderCommunitySaves(g, result) {
+    lastCommunityResult = result;
     const status = document.getElementById("comm-status");
     const list = document.getElementById("comm-list");
     list.replaceChildren();
-    const items = (result && result.items) || [];
+    const allItems = (result && result.items) || [];
+    const items = activeCommTag === "all"
+      ? allItems
+      : allItems.filter((it) => Array.isArray(it.tags) && it.tags.includes(activeCommTag));
     const provs = ((result && result.providers_checked) || []).join(", ");
-    status.textContent = items.length
-      ? `Found ${items.length} save pack(s) across ${provs}. Downloads open the safety preview first.`
-      : `No direct save packs found on ${provs}. Try the Nexus Mods / GameBanana search buttons above, then drop the file here!`;
+    if (!allItems.length) {
+      status.textContent = `Nothing found on ${provs}. Open Nexus Mods / GameBanana / Archive.org above and drop the downloaded file here.`;
+    } else if (!items.length) {
+      status.textContent = `No saves match filter "${activeCommTag}" (${allItems.length} total found across ${provs}).`;
+    } else {
+      status.textContent = `Found ${items.length} save pack(s) across ${provs}. Downloads open the safety preview first.`;
+    }
 
     if (result && result.notes && result.notes.length) {
       const note = document.createElement("div");
@@ -481,7 +493,24 @@
       pChip.className = "chip";
       pChip.textContent = item.provider;
       meta.appendChild(pChip);
+      if (Array.isArray(item.tags)) {
+        item.tags.forEach((tag) => {
+          const tChip = document.createElement("span");
+          tChip.className = "chip";
+          tChip.textContent = tag;
+          meta.appendChild(tChip);
+        });
+      }
+      if (item.account_bound_warning) {
+        const wChip = document.createElement("span");
+        wChip.className = "chip";
+        wChip.textContent = "⚠ Account-bound";
+        meta.appendChild(wChip);
+      }
       const parts = [item.author];
+      if (item.platform) parts.push(item.platform);
+      if (item.game_version) parts.push(item.game_version);
+      if (item.date) parts.push(item.date);
       if (item.size_bytes) parts.push(formatBytes(item.size_bytes));
       if (item.likes) parts.push(`♥ ${item.likes}`);
       if (item.note) parts.push(item.note);
@@ -1723,6 +1752,24 @@
     } catch (err) { showToast(err.message); }
   });
   document.getElementById("btn-comm-refresh").addEventListener("click", () => selectedGame && loadCommunitySavesForGame(selectedGame, true));
+  document.getElementById("btn-comm-search").addEventListener("click", () => {
+    if (!selectedGame) return;
+    loadCommunitySavesForGame(selectedGame, true, document.getElementById("comm-search-input").value);
+  });
+  document.getElementById("comm-search-input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && selectedGame) {
+      loadCommunitySavesForGame(selectedGame, true, e.target.value);
+    }
+  });
+  document.querySelectorAll(".comm-filter").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      activeCommTag = btn.dataset.tag || "all";
+      document.querySelectorAll(".comm-filter").forEach((b) => b.classList.toggle("active", b === btn));
+      if (selectedGame && lastCommunityResult) {
+        renderCommunitySaves(selectedGame, lastCommunityResult);
+      }
+    });
+  });
   function nexusSearchUrl(gameName) {
     const raw = String(gameName || "").trim();
     const key = raw.toLowerCase().replace(/[^a-z0-9]/g, "");

@@ -496,12 +496,21 @@
       <div id="dtab-panel-snapshots" class="dtab-panel hidden"></div>
       <div id="dtab-panel-community" class="dtab-panel hidden">
         <div class="comm-toolbar">
+          <input id="comm-search-input" class="input" type="text" placeholder="Search saves for this game…" style="flex:1;min-width:160px;padding:6px 10px;font-size:12px;" />
+          <button id="btn-comm-search" class="btn-glass-sm" type="button" style="padding:6px 11px;font-size:12px;">Search</button>
           <button id="btn-comm-drop" class="btn-coral" type="button" style="padding:6px 12px;font-size:12px;">Drop / Pick Save File…</button>
           <button id="btn-comm-refresh" class="btn-glass-sm" type="button" style="padding:6px 11px;font-size:12px;">Refresh</button>
           <button id="btn-comm-nexus" class="btn-glass-sm" type="button" style="padding:6px 11px;font-size:12px;">Nexus Mods ↗</button>
           <button id="btn-comm-gb" class="btn-glass-sm" type="button" style="padding:6px 11px;font-size:12px;">GameBanana ↗</button>
           <button id="btn-comm-ia" class="btn-glass-sm" type="button" style="padding:6px 11px;font-size:12px;">Archive.org ↗</button>
           <button id="btn-comm-gta5" class="btn-glass-sm hidden" type="button" style="padding:6px 11px;font-size:12px;">GTA5-Mods ↗</button>
+        </div>
+        <div id="comm-filter-chips" class="comm-toolbar" style="margin-top:6px;gap:6px;">
+          <button class="chip comm-filter active" data-tag="all" type="button">All</button>
+          <button class="chip comm-filter" data-tag="100%" type="button">100%</button>
+          <button class="chip comm-filter" data-tag="before-final-boss" type="button">Before Final Boss</button>
+          <button class="chip comm-filter" data-tag="new-game-plus" type="button">New Game+</button>
+          <button class="chip comm-filter" data-tag="starter" type="button">Starter</button>
         </div>
         <div id="comm-status" class="muted" style="font-size:12px;margin:8px 0;"></div>
         <div id="comm-list" class="comm-list"></div>
