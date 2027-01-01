@@ -33,9 +33,9 @@ pub use rescue::{
     restore_rescue_pack, to_portable_template,
 };
 pub use snapshot::{
-    RestoreReport, SnapshotDiff, create_snapshot, diff_snapshots, map_proton_to_windows_path,
-    map_windows_to_proton_path, resolve_cross_pc_source_root, restore_snapshot,
-    restore_snapshot_with_vars,
+    RestoreReport, SnapshotDiff, create_snapshot, create_snapshot_on_branch, diff_snapshots,
+    map_proton_to_windows_path, map_windows_to_proton_path, resolve_cross_pc_source_root,
+    restore_snapshot, restore_snapshot_with_vars,
 };
 pub use store::{
     CleanReport, DeletionTombstone, FileEntry, RetentionPolicy, SnapshotMeta, Vault, VaultConfig,

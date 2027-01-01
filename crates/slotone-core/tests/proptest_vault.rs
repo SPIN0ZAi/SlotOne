@@ -57,6 +57,7 @@ fn make_synthetic_snap(
             Some("Synthetic empty save".into())
         },
         portable_root: None,
+        branch: None,
         pinned_updated_unix: 0,
         note_updated_unix: 0,
     }

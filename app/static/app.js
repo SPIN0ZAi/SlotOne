@@ -1527,6 +1527,9 @@
         if (warn) {
           chips.appendChild(el("span", "chip chip-warn", shortWarningChipLabel(warn, s)));
         }
+        if (s.branch) {
+          chips.appendChild(el("span", "chip", s.branch));
+        }
         if (s.pinned) {
           chips.appendChild(el("span", "chip chip-ok", "PINNED"));
         } else if (!warn) {
@@ -2070,7 +2073,41 @@
       }
     } catch (err) { showToast(err.message); }
   });
-  document.getElementById("btn-drawer-snapshot").addEventListener("click", () => selectedGame && takeSnapshot(selectedGame));
+  document.getElementById("btn-drawer-snapshot").addEventListener("click", async () => {
+    if (!selectedGame) return;
+    const branch = (document.getElementById("drawer-branch-input")?.value || "").trim() || null;
+    if (branch) {
+      try {
+        const r = await ipc("snapshot", {
+          gameId: selectedGame.gameId,
+          gameName: selectedGame.gameName,
+          sourceKind: selectedGame.sourceKind,
+          path: selectedGame.path,
+          branch,
+        });
+        showToast(r.created ? `Snapshot saved on branch "${branch}"!` : "Save unchanged.");
+        await loadHistory(selectedGame);
+      } catch (err) { showToast(`Snapshot failed: ${err.message}`); }
+    } else {
+      await takeSnapshot(selectedGame);
+    }
+  });
+  document.getElementById("btn-drawer-before-mod").addEventListener("click", async () => {
+    if (!selectedGame) return;
+    try {
+      await ipc("snapshot", {
+        gameId: selectedGame.gameId,
+        gameName: selectedGame.gameName,
+        sourceKind: selectedGame.sourceKind,
+        path: selectedGame.path,
+        note: "Before-Mod Snapshot",
+        branch: "pre-mod",
+        pinned: true,
+      });
+      showToast("Pinned Before-Mod Snapshot saved!");
+      await loadHistory(selectedGame);
+    } catch (err) { showToast(`Before-Mod snapshot failed: ${err.message}`); }
+  });
   document.getElementById("btn-drawer-link-exe").addEventListener("click", async () => {
     if (!selectedGame) return;
     try {
