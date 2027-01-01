@@ -4,6 +4,10 @@ All notable changes to SlotOne are documented here.
 
 ## Unreleased
 
+### Added (Roadmap v2 — Phase 2: UI Overhaul & Motion)
+- **Design Tokens, Bundled Fonts & Modular JS (PRs #26, #27):** Extracted CSS custom properties into `app/static/tokens.css`, split pure JS helpers into `app/static/modules/{ipc,format,health,blocks}.js`, added `scripts/preview.mjs` for headless dark/light browser previews, embedded open-licence `Bricolage Grotesque` & `Atkinson Hyperlegible Next` `.woff2` fonts under CSP, switched non-floating panels to flat solid surfaces with `4px`/`8px`/`16px` corner tokens, and removed endlessly rotating statistics rings.
+- **Home Safety Summary, Memory Card Blocks & 300-Game Grid (PRs #28, #29):** Added `#safety-summary` ("All N games protected" / "N games need you" + **Fix now**) at the top of Home, per-backup Memory Card blocks (`renderMemoryBlocks` + `MemoryBlockSummary`), `content-visibility: auto` + chunked `requestAnimationFrame` rendering for 300+ game libraries, arrow-key grid navigation, `blockDropIn` (350ms) and single-shot `dangerPulse` (200ms) animations honoring `prefers-reduced-motion`.
+
 ### Fixed (Roadmap v2 — Phase 1: Finish the Safety Work)
 - **Fuzz Smoke Workflow & Recorded Runs:** Added `.github/workflows/fuzz.yml` (`fuzz-smoke` on `ubuntu-latest` with `nightly` + `cargo-fuzz` + ASan) and ran all three `slotone-core` fuzz targets with zero crashes (`manifest`: 638,172 runs in 31s; `snapshot_meta`: 2,558,129 runs in 31s; `archive`: 55,091 runs in 31s).
 - **Per-Game Sync Isolation for Tampered Manifests:** Added `SyncSkippedGame` and `SyncReport::skipped_games` in `crates/slotone-core/src/sync.rs` so a tampered or invalid manifest/game ID in one game is skipped and reported (in `SyncReport`, CLI `slotone sync`, and Desktop UI `#sync-result`) while all other healthy games continue syncing cleanly.
