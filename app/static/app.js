@@ -1027,6 +1027,96 @@
     });
   }
 
+  let renderLibSeq = 0;
+
+  function buildLibraryItemNode(g) {
+    if (viewMode === "grid") {
+      const card = document.createElement("div");
+      card.className = "game-card"; card.role = "listitem"; card.tabIndex = 0;
+      card.dataset.gameId = g.gameId;
+      card.appendChild(buildCoverEl(g));
+      const shade = document.createElement("div"); shade.className = "card-shade"; card.appendChild(shade);
+
+      const top = document.createElement("div"); top.className = "card-top";
+      const pChip = document.createElement("span"); pChip.className = "chip";
+      pChip.textContent = (PLAT_META[g.sourceKind] || { label: g.sourceKind }).label;
+      top.appendChild(pChip);
+      if (g.latestHealthWarning) {
+        const wChip = el("span", "chip chip-warn", shortWarningChipLabel(g.latestHealthWarning));
+        wChip.title = formatBackupWarningForPlayer(g.latestHealthWarning);
+        top.appendChild(wChip);
+      } else if (g.favorite) {
+        const fc = document.createElement("span"); fc.className = "chip chip-fav"; fc.textContent = "★";
+        top.appendChild(fc);
+      } else if (g.canPlay) {
+        const playB = document.createElement("button");
+        playB.type = "button"; playB.className = "chip-play"; playB.textContent = "▶ Play";
+        playB.addEventListener("click", (e) => { e.stopPropagation(); launchGame(g); });
+        top.appendChild(playB);
+      } else if (g.snapshotCount > 0) {
+        const sChip = document.createElement("span"); sChip.className = "chip chip-ok";
+        sChip.textContent = `${g.snapshotCount} ✓`; top.appendChild(sChip);
+      }
+      card.appendChild(top);
+
+      const info = document.createElement("div"); info.className = "card-info";
+      const t = document.createElement("div"); t.className = "card-title patch-title"; t.textContent = g.gameName;
+      const m = document.createElement("div"); m.className = "card-meta";
+      m.append(el("span", null, g.totalFormatted), el("span", null, relativeTime(g.lastModifiedUnix)));
+      info.append(t, m);
+      if (Array.isArray(g.recentBlocks) && g.recentBlocks.length) {
+        const blocksHost = el("div", "mc-blocks");
+        renderMemoryBlocks(blocksHost, g.recentBlocks);
+        info.appendChild(blocksHost);
+      }
+      card.appendChild(info);
+      card.addEventListener("click", () => openDrawer(g));
+      card.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openDrawer(g); } });
+      return card;
+    }
+
+    const row = document.createElement("div");
+    row.className = "list-row"; row.role = "listitem"; row.tabIndex = 0;
+    row.dataset.gameId = g.gameId;
+    row.dataset.imgClass = "slotone-img";
+    const thumb = document.createElement("div"); thumb.className = "list-thumb img-slot"; thumb.style.background = posterGradient(g);
+    const fb = document.createElement("span"); fb.textContent = monogram(g.gameName); thumb.appendChild(fb);
+    if (g.coverUrl) {
+      const im = document.createElement("img"); im.className = "slotone-img"; im.src = g.coverUrl; im.alt = ""; im.onerror = () => im.remove();
+      thumb.appendChild(im);
+    }
+    const nameCol = document.createElement("div");
+    nameCol.append(
+      el("div", "list-name patch-title", g.gameName),
+      el("div", "list-sub", g.path),
+    );
+    const src = document.createElement("div"); src.className = "list-cell"; src.textContent = g.sourceApp || g.sourceKind;
+    const sz = document.createElement("div"); sz.className = "list-cell"; sz.textContent = g.totalFormatted;
+    const fl = document.createElement("div"); fl.className = "list-cell"; fl.textContent = pluralFiles(g.fileCount);
+    const md = document.createElement("div"); md.className = "list-cell"; md.textContent = relativeTime(g.lastModifiedUnix);
+
+    const acts = document.createElement("div"); acts.className = "list-actions";
+    if (g.latestHealthWarning) {
+      const wc = el("span", "chip chip-warn", shortWarningChipLabel(g.latestHealthWarning));
+      wc.title = formatBackupWarningForPlayer(g.latestHealthWarning);
+      acts.appendChild(wc);
+    }
+    if (g.favorite) {
+      const fc = document.createElement("span"); fc.className = "chip chip-fav"; fc.textContent = "★";
+      acts.appendChild(fc);
+    }
+    if (g.canPlay) {
+      const pb = document.createElement("button"); pb.type = "button"; pb.className = "btn-coral"; pb.style.padding = "6px 11px"; pb.textContent = "▶";
+      pb.title = "Play Game"; pb.addEventListener("click", (e) => { e.stopPropagation(); launchGame(g); }); acts.appendChild(pb);
+    }
+    const sb = document.createElement("button"); sb.type = "button"; sb.className = "btn-glass-sm"; sb.style.padding = "6px 11px"; sb.textContent = "Snapshot";
+    sb.addEventListener("click", (e) => { e.stopPropagation(); takeSnapshot(g); }); acts.appendChild(sb);
+    row.append(thumb, nameCol, src, sz, fl, md, acts);
+    row.addEventListener("click", () => openDrawer(g));
+    row.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openDrawer(g); } });
+    return row;
+  }
+
   function renderLibrary() {
     renderMemoryCardsStrip();
     const meta = activePlatform === "__fav"
@@ -1053,93 +1143,42 @@
       return;
     }
 
-    for (const g of list) {
-      if (viewMode === "grid") {
-        const card = document.createElement("div");
-        card.className = "game-card"; card.role = "listitem"; card.tabIndex = 0;
-        card.dataset.gameId = g.gameId;
-        card.appendChild(buildCoverEl(g));
-        const shade = document.createElement("div"); shade.className = "card-shade"; card.appendChild(shade);
-
-        const top = document.createElement("div"); top.className = "card-top";
-        const pChip = document.createElement("span"); pChip.className = "chip";
-        pChip.textContent = (PLAT_META[g.sourceKind] || { label: g.sourceKind }).label;
-        top.appendChild(pChip);
-        if (g.latestHealthWarning) {
-          const wChip = el("span", "chip chip-warn", shortWarningChipLabel(g.latestHealthWarning));
-          wChip.title = formatBackupWarningForPlayer(g.latestHealthWarning);
-          top.appendChild(wChip);
-        } else if (g.favorite) {
-          const fc = document.createElement("span"); fc.className = "chip chip-fav"; fc.textContent = "★";
-          top.appendChild(fc);
-        } else if (g.canPlay) {
-          const playB = document.createElement("button");
-          playB.type = "button"; playB.className = "chip-play"; playB.textContent = "▶ Play";
-          playB.addEventListener("click", (e) => { e.stopPropagation(); launchGame(g); });
-          top.appendChild(playB);
-        } else if (g.snapshotCount > 0) {
-          const sChip = document.createElement("span"); sChip.className = "chip chip-ok";
-          sChip.textContent = `${g.snapshotCount} ✓`; top.appendChild(sChip);
-        }
-        card.appendChild(top);
-
-        const info = document.createElement("div"); info.className = "card-info";
-        const t = document.createElement("div"); t.className = "card-title patch-title"; t.textContent = g.gameName;
-        const m = document.createElement("div"); m.className = "card-meta";
-        m.append(el("span", null, g.totalFormatted), el("span", null, relativeTime(g.lastModifiedUnix)));
-        info.append(t, m);
-        if (Array.isArray(g.recentBlocks) && g.recentBlocks.length) {
-          const blocksHost = el("div", "mc-blocks");
-          renderMemoryBlocks(blocksHost, g.recentBlocks);
-          info.appendChild(blocksHost);
-        }
-        card.appendChild(info);
-        card.addEventListener("click", () => openDrawer(g));
-        card.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openDrawer(g); } });
-        host.appendChild(card);
-      } else {
-        const row = document.createElement("div");
-        row.className = "list-row"; row.role = "listitem"; row.tabIndex = 0;
-        row.dataset.gameId = g.gameId;
-        row.dataset.imgClass = "slotone-img";
-        const thumb = document.createElement("div"); thumb.className = "list-thumb img-slot"; thumb.style.background = posterGradient(g);
-        const fb = document.createElement("span"); fb.textContent = monogram(g.gameName); thumb.appendChild(fb);
-        if (g.coverUrl) {
-          const im = document.createElement("img"); im.className = "slotone-img"; im.src = g.coverUrl; im.alt = ""; im.onerror = () => im.remove();
-          thumb.appendChild(im);
-        }
-        const nameCol = document.createElement("div");
-        nameCol.append(
-          el("div", "list-name patch-title", g.gameName),
-          el("div", "list-sub", g.path),
-        );
-        const src = document.createElement("div"); src.className = "list-cell"; src.textContent = g.sourceApp || g.sourceKind;
-        const sz = document.createElement("div"); sz.className = "list-cell"; sz.textContent = g.totalFormatted;
-        const fl = document.createElement("div"); fl.className = "list-cell"; fl.textContent = pluralFiles(g.fileCount);
-        const md = document.createElement("div"); md.className = "list-cell"; md.textContent = relativeTime(g.lastModifiedUnix);
-
-        const acts = document.createElement("div"); acts.className = "list-actions";
-        if (g.latestHealthWarning) {
-          const wc = el("span", "chip chip-warn", shortWarningChipLabel(g.latestHealthWarning));
-          wc.title = formatBackupWarningForPlayer(g.latestHealthWarning);
-          acts.appendChild(wc);
-        }
-        if (g.favorite) {
-          const fc = document.createElement("span"); fc.className = "chip chip-fav"; fc.textContent = "★";
-          acts.appendChild(fc);
-        }
-        if (g.canPlay) {
-          const pb = document.createElement("button"); pb.type = "button"; pb.className = "btn-coral"; pb.style.padding = "6px 11px"; pb.textContent = "▶";
-          pb.title = "Play Game"; pb.addEventListener("click", (e) => { e.stopPropagation(); launchGame(g); }); acts.appendChild(pb);
-        }
-        const sb = document.createElement("button"); sb.type = "button"; sb.className = "btn-glass-sm"; sb.style.padding = "6px 11px"; sb.textContent = "Snapshot";
-        sb.addEventListener("click", (e) => { e.stopPropagation(); takeSnapshot(g); }); acts.appendChild(sb);
-        row.append(thumb, nameCol, src, sz, fl, md, acts);
-        row.addEventListener("click", () => openDrawer(g));
-        host.appendChild(row);
+    const seq = ++renderLibSeq;
+    const batchSize = 48;
+    let cursor = 0;
+    const appendBatch = () => {
+      if (seq !== renderLibSeq) return;
+      const frag = document.createDocumentFragment();
+      const end = Math.min(list.length, cursor + batchSize);
+      for (; cursor < end; cursor++) {
+        frag.appendChild(buildLibraryItemNode(list[cursor]));
       }
-    }
+      host.appendChild(frag);
+      if (cursor < list.length) {
+        requestAnimationFrame(appendBatch);
+      }
+    };
+    appendBatch();
   }
+
+  // Arrow-key navigation across Library grid & list items
+  document.getElementById("games-container").addEventListener("keydown", (e) => {
+    if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) return;
+    const host = document.getElementById("games-container");
+    const items = Array.from(host.children);
+    const idx = items.indexOf(document.activeElement);
+    if (idx < 0) return;
+    e.preventDefault();
+    let cols = 1;
+    if (viewMode === "grid" && items.length > 1) {
+      const top0 = items[0].getBoundingClientRect().top;
+      cols = items.findIndex((it) => Math.abs(it.getBoundingClientRect().top - top0) > 4);
+      if (cols <= 0) cols = items.length;
+    }
+    const delta = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : e.key === "ArrowDown" ? cols : -cols;
+    const next = Math.max(0, Math.min(items.length - 1, idx + delta));
+    if (items[next]) items[next].focus();
+  });
 
   function syncDrawerHero(g) {
     const poster = document.getElementById("drawer-poster"); poster.replaceChildren();
