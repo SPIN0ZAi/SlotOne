@@ -1368,6 +1368,8 @@
     const pt = document.getElementById("drawer-playtime");
     if (g.playtime) { pt.textContent = `Played ${formatPlaytime(g.playtime)}`; pt.classList.remove("hidden"); }
     else pt.classList.add("hidden");
+    document.getElementById("drawer-cloud-badge").classList.toggle("hidden", g.sourceKind === "steam");
+    refreshCloudShield(g);
 
     document.getElementById("btn-drawer-play").classList.toggle("hidden", !g.canPlay);
     syncHealthyRestoreButtons(g);
@@ -1487,7 +1489,12 @@
 
   async function launchGame(g) {
     try {
-      await ipc("launch_game", { gameId: g.gameId });
+      await ipc("launch_game", {
+        gameId: g.gameId,
+        gameName: g.gameName,
+        sourceKind: g.sourceKind,
+        savePath: g.hasSave !== false ? g.path : null,
+      });
       showToast(`Launching ${g.gameName}…`);
     } catch (err) {
       showToast(err.message);
@@ -1917,6 +1924,24 @@
 
   let pendingFlaggedRestore = null;
 
+  function refreshCloudShield(g) {
+    const box = document.getElementById("drawer-cloud-shield");
+    const txt = document.getElementById("cloud-shield-text");
+    const btn = document.getElementById("btn-cloud-shield-undo");
+    if (!box || !txt || !btn || !g) return;
+    box.classList.add("hidden");
+    ipc("cloud_shield_check", { gameId: g.gameId }).then((res) => {
+      if (res && res.changed && res.preLaunchId) {
+        txt.textContent = res.summary || "Cloud Shield detected changes since launch.";
+        box.classList.remove("hidden");
+        btn.onclick = async () => {
+          await runRestoreAction(g, res.preLaunchId, "restore", false);
+          box.classList.add("hidden");
+        };
+      }
+    }).catch(() => {});
+  }
+
   function syncHealthyRestoreButtons(g) {
     const hasHealthy = Boolean(g && g.lastHealthySnapshotId);
     document.getElementById("btn-drawer-restore-healthy").classList.toggle("hidden", !hasHealthy);
@@ -2044,7 +2069,12 @@
   document.getElementById("btn-drawer-play").addEventListener("click", async () => {
     if (!selectedGame) return;
     try {
-      const r = await ipc("launch_game", { gameId: selectedGame.gameId });
+      const r = await ipc("launch_game", {
+        gameId: selectedGame.gameId,
+        gameName: selectedGame.gameName,
+        sourceKind: selectedGame.sourceKind,
+        savePath: selectedGame.hasSave !== false ? selectedGame.path : null,
+      });
       selectedGame.activeSinceUnix = r.startedUnix || Math.floor(Date.now() / 1000);
       syncLiveTimer(selectedGame);
       showToast(`Launching ${selectedGame.gameName} — session timer started.`);
