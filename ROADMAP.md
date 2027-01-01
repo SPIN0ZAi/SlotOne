@@ -19,7 +19,7 @@ Phase 1 of the old roadmap is in (PRs #8 to #18). Checked independently on Linux
 - [x] Show `health_warning` in the app. It reaches the CLI only, so a player cannot see that a backup looks empty or shrunken.
 - [x] "Restore" and "Load & Play" default to the last **healthy** backup and confirm before using a flagged one.
 - [x] Restore swaps folders. On Windows, test with the game running and with a locked file, and say "Close the game first".
-- [ ] A junction save folder survives restore (Windows test).
+- [x] A junction save folder survives restore (Windows test).
 - [ ] One tampered manifest stops the whole sync. Skip and report that game, continue the rest.
 - [ ] Run each fuzz target and record how long it ran.
 
