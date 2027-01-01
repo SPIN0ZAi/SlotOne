@@ -37,6 +37,7 @@ pub use snapshot::{
     restore_snapshot, restore_snapshot_with_vars,
 };
 pub use store::{
-    CleanReport, DeletionTombstone, FileEntry, SnapshotMeta, Vault, VaultConfig, VerifyReport,
+    CleanReport, DeletionTombstone, FileEntry, RetentionPolicy, SnapshotMeta, Vault, VaultConfig,
+    VerifyReport,
 };
 pub use sync::{SyncConflict, SyncReport, SyncSkippedGame, sync_vaults, sync_vaults_cancellable};
