@@ -171,14 +171,24 @@ pub fn resolve_cross_pc_source_root(
         }
     }
 
-    // Fallback for legacy v1 synced snapshots lacking `portable_root`: remap
-    // `<drive>:/Users/<other>/<tail>`, `/home/<other>/<tail>`, or `/Users/<other>/<tail>`.
+    // Proton <-> Windows path mapping:
+    // 1. If snapshot came from a Proton prefix (`/pfx/drive_c/users/steamuser/<tail>`),
+    //    `extract_profile_subpath` won't match `/home/...` directly; extract the `steamuser/` tail
+    //    so it maps cleanly to Windows `winAppData`/`winDocuments`/etc. or a local Proton prefix.
     let norm = snap.source_root.replace('\\', "/");
-    if let Some(tail) = extract_profile_subpath(&norm) {
+    let proton_tail = extract_proton_subpath(&norm);
+    if let Some(tail) = proton_tail.or_else(|| extract_profile_subpath(&norm)) {
+        if let Some(proton_prefix) = vars.get("protonPrefix").filter(|p| !p.trim().is_empty()) {
+            return push_clean_segments(
+                PathBuf::from(proton_prefix).join("drive_c/users/steamuser"),
+                tail,
+            );
+        }
         let tail_low = tail.to_ascii_lowercase();
         let known_mappings = [
             ("appdata/roaming/", "winAppData"),
             ("appdata/local/", "winLocalAppData"),
+            ("appdata/locallow/", "winLocalLow"),
             ("documents/", "winDocuments"),
             ("saved games/", "winSavedGames"),
             (".config/", "xdgConfig"),
@@ -200,6 +210,55 @@ pub fn resolve_cross_pc_source_root(
     }
 
     raw.to_path_buf()
+}
+
+/// Map a Windows user-profile save path (`C:\Users\<user>\...`) into a Steam Proton `pfx` path.
+pub fn map_windows_to_proton_path(win_path: &str, proton_pfx: &Path) -> Option<PathBuf> {
+    let norm = win_path.replace('\\', "/");
+    let tail = extract_profile_subpath(&norm)?;
+    Some(push_clean_segments(
+        proton_pfx.join("drive_c/users/steamuser"),
+        tail,
+    ))
+}
+
+/// Map a Steam Proton `pfx` save path (`.../pfx/drive_c/users/steamuser/...`) back to Windows.
+pub fn map_proton_to_windows_path(
+    proton_path: &str,
+    vars: &HashMap<String, String>,
+) -> Option<PathBuf> {
+    let norm = proton_path.replace('\\', "/");
+    let tail = extract_proton_subpath(&norm)?;
+    let tail_low = tail.to_ascii_lowercase();
+    let known = [
+        ("appdata/roaming/", "winAppData"),
+        ("appdata/local/", "winLocalAppData"),
+        ("appdata/locallow/", "winLocalLow"),
+        ("documents/", "winDocuments"),
+        ("saved games/", "winSavedGames"),
+    ];
+    for (prefix, key) in known {
+        if tail_low.starts_with(prefix)
+            && let Some(base) = vars.get(key)
+            && !base.trim().is_empty()
+        {
+            return Some(push_clean_segments(
+                PathBuf::from(base),
+                &tail[prefix.len()..],
+            ));
+        }
+    }
+    vars.get("home")
+        .filter(|h| !h.trim().is_empty())
+        .map(|h| push_clean_segments(PathBuf::from(h), tail))
+}
+
+fn extract_proton_subpath(norm: &str) -> Option<&str> {
+    let low = norm.to_ascii_lowercase();
+    let marker = "/drive_c/users/steamuser/";
+    let idx = low.find(marker)?;
+    let tail = &norm[idx + marker.len()..];
+    (!tail.is_empty()).then_some(tail)
 }
 
 fn extract_profile_subpath(norm: &str) -> Option<&str> {
