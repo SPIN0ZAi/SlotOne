@@ -4,6 +4,11 @@ All notable changes to SlotOne are documented here.
 
 ## Unreleased
 
+### Added (Roadmap v2 — Phase 4: Automatic Backup)
+- **Opt-In System Tray & Minimize-to-Tray (PR #36):** Added `tray-icon` menu (`Open SlotOne` / `Quit SlotOne`), `minimize_to_tray` setting (`#chk-minimize-tray`), and the Phase 4 gate test (`phase4_gate_hour_of_play_multiple_restore_points_no_clicks`) verifying multiple zero-click checkpoints and restores.
+- **Debounced Folder Watcher & Game-Exit Monitor (PR #35):** Added `AutoBackupService` (`notify-debouncer-full` + `sysinfo`) and opt-in `#chk-auto-backup` setting to back up after save writes settle and on game exit.
+- **Tiered Retention Policy (PR #34):** Added `RetentionPolicy` and `Vault::clean_tiered()` keeping all recent backups, then daily, weekly, and monthly checkpoints while never removing pinned backups or the last healthy backup.
+
 ### Added (Roadmap v2 — Phase 3: Find Every Save)
 - **Windows Registry Saves & "Find My Save" (PR #33):** Added `GameDefinition.registry_keys` parsing for Ludusavi `registry:` blocks and `export_registry_save_to_file()` (`HKCU\Software\...`); added `capture_save_baseline()` / `diff_save_baseline()` + `find_save_start` / `find_save_diff` IPC + `#find-save-dialog` UI for 1-click tracking of newly modified game save folders.
 - **Automatic Ludusavi Manifest Cache, OneDrive Redirection & Store/Emu Discovery (PRs #30, #31, #32):** Added `manifest_sync.rs` (24h cached Ludusavi manifest with offline fallback and Ludusavi + PCGamingWiki credits in Settings), `resolve_windows_documents_from()` (OneDrive Known Folder Move), `winLocalLow`, `is_unsafe_save_root()` pre-stat guard, `discover_store_and_emu_saves()` (GOG, EA, Battle.net, Xbox WGS, Goldberg/GSE/EMPRESS/CODEX/RUNE/OnlineFix/SKIDROW), and the 30-game Phase 3 gate test.

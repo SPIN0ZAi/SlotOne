@@ -246,4 +246,60 @@ mod tests {
             .expect("should create snapshot after write settles");
         assert!(!sid.is_empty());
     }
+
+    #[test]
+    fn phase4_gate_hour_of_play_multiple_restore_points_no_clicks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = Vault::open(tmp.path().join("vault")).unwrap();
+        let save_dir = tmp.path().join("save");
+        std::fs::create_dir_all(&save_dir).unwrap();
+
+        let target = WatchedSaveTarget {
+            game_id: "elden".into(),
+            game_name: "Elden Ring".into(),
+            source_kind: "steam".into(),
+            save_root: save_dir.clone(),
+            exe_name: Some("eldenring.exe".into()),
+        };
+
+        // Checkpoint 1: settled write mid-session
+        std::fs::write(save_dir.join("ER0000.sl2"), b"hour-play-checkpoint-1").unwrap();
+        let s1 = backup_target_once(&vault, &target, "Auto backup after save write settled")
+            .unwrap()
+            .expect("checkpoint 1");
+        std::thread::sleep(std::time::Duration::from_millis(25));
+
+        // Checkpoint 2: second settled write later in the hour
+        std::fs::write(save_dir.join("ER0000.sl2"), b"hour-play-checkpoint-2").unwrap();
+        let s2 = backup_target_once(&vault, &target, "Auto backup after save write settled")
+            .unwrap()
+            .expect("checkpoint 2");
+        std::thread::sleep(std::time::Duration::from_millis(25));
+
+        // Checkpoint 3: game exits cleanly
+        std::fs::write(save_dir.join("ER0000.sl2"), b"hour-play-checkpoint-3").unwrap();
+        let mut prev = HashSet::new();
+        let mut cur = HashSet::from(["eldenring.exe".to_string()]);
+        assert!(detect_exited_targets(&mut prev, &cur, std::slice::from_ref(&target)).is_empty());
+        cur.clear();
+        let exited = detect_exited_targets(&mut prev, &cur, std::slice::from_ref(&target));
+        assert_eq!(exited.len(), 1);
+        let s3 = backup_target_once(&vault, &exited[0], "Auto backup on game exit")
+            .unwrap()
+            .expect("checkpoint 3");
+
+        // All 3 checkpoints exist and are individually restorable
+        assert_eq!(vault.list_snapshots("elden").unwrap().len(), 3);
+        for (sid, expected) in [
+            (&s1, b"hour-play-checkpoint-1".as_slice()),
+            (&s2, b"hour-play-checkpoint-2".as_slice()),
+            (&s3, b"hour-play-checkpoint-3".as_slice()),
+        ] {
+            slotone_core::restore_snapshot(&vault, "elden", sid, None, false).unwrap();
+            assert_eq!(
+                std::fs::read(save_dir.join("ER0000.sl2")).unwrap(),
+                expected
+            );
+        }
+    }
 }
