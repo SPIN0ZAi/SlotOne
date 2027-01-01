@@ -34,8 +34,20 @@ use crate::telemetry::{
 };
 
 const INDEX_HTML: &str = include_str!("../static/index.html");
+const TOKENS_CSS: &str = include_str!("../static/tokens.css");
 const STYLES_CSS: &str = include_str!("../static/styles.css");
+const IPC_JS: &str = include_str!("../static/modules/ipc.js");
+const FORMAT_JS: &str = include_str!("../static/modules/format.js");
+const HEALTH_JS: &str = include_str!("../static/modules/health.js");
 const APP_JS: &str = include_str!("../static/app.js");
+
+pub(crate) fn assemble_frontend_html() -> String {
+    let css = format!("{TOKENS_CSS}\n{STYLES_CSS}");
+    let js = format!("{IPC_JS}\n{FORMAT_JS}\n{HEALTH_JS}\n{APP_JS}");
+    INDEX_HTML
+        .replace("/*__SLOTONE_CSS__*/", &css)
+        .replace("/*__SLOTONE_JS__*/", &js)
+}
 
 #[derive(Debug)]
 enum UserEvent {
@@ -114,9 +126,7 @@ pub fn run_gui(
         .build(&event_loop)
         .map_err(|e| e.to_string())?;
 
-    let html = INDEX_HTML
-        .replace("/*__SLOTONE_CSS__*/", STYLES_CSS)
-        .replace("/*__SLOTONE_JS__*/", APP_JS);
+    let html = assemble_frontend_html();
 
     let ctx = Arc::new(UiContext {
         vault,
@@ -2001,7 +2011,8 @@ fn build_recent_snapshot_json(
 #[cfg(test)]
 mod tests {
     use super::{
-        APP_JS, INDEX_HTML, STYLES_CSS, build_recent_snapshot_json, ensure_session_inactive,
+        APP_JS, FORMAT_JS, HEALTH_JS, INDEX_HTML, IPC_JS, STYLES_CSS, TOKENS_CSS,
+        assemble_frontend_html, build_recent_snapshot_json, ensure_session_inactive,
         is_blocking_worker_action, merge_backup_health_into_game, resolve_restore_target,
         summarize_backups,
     };
@@ -2105,8 +2116,8 @@ mod tests {
             "--warn-chip-ink:",
         ] {
             assert!(
-                STYLES_CSS.matches(token).count() >= 2,
-                "styles.css must define {token} in both dark and light themes"
+                TOKENS_CSS.matches(token).count() >= 2,
+                "tokens.css must define {token} in both dark and light themes"
             );
         }
         // Verify new warning CSS blocks contain zero one-off hex/rgba colors or px/ms/s literals
@@ -2126,10 +2137,20 @@ mod tests {
 
     #[test]
     fn ui_static_xss_and_csp_invariants() {
-        assert!(
-            !APP_JS.contains("innerHTML"),
-            "app.js must not use innerHTML sinks"
-        );
+        for (name, src) in [
+            ("ipc.js", IPC_JS),
+            ("format.js", FORMAT_JS),
+            ("health.js", HEALTH_JS),
+            ("app.js", APP_JS),
+        ] {
+            assert!(
+                !src.contains("innerHTML"),
+                "{name} must not use innerHTML sinks"
+            );
+        }
+        let html = assemble_frontend_html();
+        assert!(html.contains("--warn-bg:"));
+        assert!(html.contains("window.SlotOne"));
         assert!(
             INDEX_HTML.contains("Content-Security-Policy"),
             "index.html must include a Content-Security-Policy meta header"

@@ -1,6 +1,23 @@
 (() => {
-  let reqSeq = 1;
-  const pending = new Map();
+  const {
+    PLAT_META,
+    ipc,
+    el,
+    safeArtCssUrl,
+    createPlayIconSvg,
+    formatDuration,
+    formatTimer,
+    formatBytes,
+    formatPlaytime,
+    pluralFiles,
+    relativeTime,
+    greetingPrefix,
+    monogram,
+    posterGradient,
+    snapshotHealthWarning,
+    formatBackupWarningForPlayer,
+    shortWarningChipLabel,
+  } = window.SlotOne;
 
   let allGames = [];
   let memoryCards = [];
@@ -15,121 +32,6 @@
   let heroTimer = null;
   let showcaseOffset = 0;
   let artFetching = false;
-
-  const PLAT_META = {
-    all: { label: "All Games", short: "ALL", color: "#e85f60" },
-    steam: { label: "Steam", short: "STM", color: "#38bdf8" },
-    switch: { label: "Switch", short: "SW", color: "#f43f5e" },
-    wiiu: { label: "Wii U", short: "WU", color: "#0ea5e9" },
-    ps2: { label: "PS2", short: "PS2", color: "#6366f1" },
-    ps1: { label: "PS1", short: "PS1", color: "#60a5fa" },
-    ps3: { label: "PS3", short: "PS3", color: "#818cf8" },
-    ps4: { label: "PS4", short: "PS4", color: "#2563eb" },
-    psp: { label: "PSP", short: "PSP", color: "#a78bfa" },
-    "gc-wii": { label: "GC / Wii", short: "GC", color: "#22d3ee" },
-    retroarch: { label: "RetroArch", short: "RA", color: "#f59e0b" },
-    "saved-games": { label: "Saved Games", short: "SG", color: "#10b981" },
-    "my-games": { label: "My Games", short: "MG", color: "#14b8a6" },
-    documents: { label: "Documents", short: "DOC", color: "#f97316" },
-    epic: { label: "Epic", short: "EPC", color: "#94a3b8" },
-    gog: { label: "GOG", short: "GOG", color: "#a855f7" },
-    ea: { label: "EA App", short: "EA", color: "#fb7185" },
-    ubisoft: { label: "Ubisoft", short: "UBI", color: "#6366f1" },
-    bottles: { label: "Bottles", short: "BTL", color: "#fbbf24" },
-    installed: { label: "Installed", short: "EXE", color: "#fb7185" },
-    custom: { label: "Custom", short: "CST", color: "#ec4899" },
-  };
-
-  function ipc(action, payload = {}) {
-    const id = reqSeq++;
-    return new Promise((resolve, reject) => {
-      pending.set(id, { resolve, reject });
-      window.ipc.postMessage(JSON.stringify({ id, action, ...payload }));
-    });
-  }
-
-  window.__slotoneReceive = (msg) => {
-    const entry = pending.get(msg.id);
-    if (!entry) return;
-    pending.delete(msg.id);
-    if (msg.ok) entry.resolve(msg.data);
-    else entry.reject(new Error(msg.error || "Unknown error"));
-  };
-
-  // Zero-flicker surgical in-place DOM patching — never replaces subtree DOM or hover states.
-  function el(tag, className, text) {
-    const node = document.createElement(tag);
-    if (className) node.className = className;
-    if (text !== undefined && text !== null) node.textContent = String(text);
-    return node;
-  }
-
-  function safeArtCssUrl(url) {
-    if (!url) return null;
-    const s = String(url).trim();
-    return /^(slotoneart:|https?:\/\/slotoneart\.localhost\/)/.test(s)
-      ? s.replace(/["'()\\\r\n]/g, "")
-      : null;
-  }
-
-  function createPlayIconSvg() {
-    const ns = "http://www.w3.org/2000/svg";
-    const svg = document.createElementNS(ns, "svg");
-    svg.setAttribute("viewBox", "0 0 24 24");
-    svg.setAttribute("width", "13");
-    svg.setAttribute("height", "13");
-    svg.setAttribute("fill", "currentColor");
-    const path = document.createElementNS(ns, "path");
-    path.setAttribute("d", "M8 5v14l11-7z");
-    svg.appendChild(path);
-    return svg;
-  }
-
-  function snapshotHealthWarning(snap) {
-    if (!snap) return null;
-    if (snap.health_warning) return String(snap.health_warning);
-    if (snap.healthWarning) return String(snap.healthWarning);
-    if (snap.file_count === 0 || snap.fileCount === 0) {
-      return "Empty save folder (0 files) — cannot replace last healthy backup";
-    }
-    if (snap.total_bytes === 0) {
-      return "Save files total 0 bytes — cannot replace last healthy backup";
-    }
-    return null;
-  }
-
-  function formatBackupWarningForPlayer(rawWarning, snap = null) {
-    const raw = String(rawWarning || "");
-    if (!raw) return "";
-    if (raw.includes("0 files") || snap?.file_count === 0 || snap?.fileCount === 0) {
-      return "Save folder was empty (0 files). Your previous good save is still safe.";
-    }
-    if (raw.includes("total 0 bytes") || snap?.total_bytes === 0) {
-      return "Save files were 0 B. Your previous good save is still safe.";
-    }
-    const shrunkMatch = raw.match(/\((\d+)\s*->\s*(\d+)\s*bytes/i);
-    if (shrunkMatch) {
-      const prevBytes = Number(shrunkMatch[1]);
-      const curBytes = Number(shrunkMatch[2]);
-      return `Save size dropped sharply (${formatBytes(prevBytes)} → ${formatBytes(curBytes)}). Check before using — your previous good save is still safe.`;
-    }
-    const filesMatch = raw.match(/\((\d+)\s*->\s*(\d+)\s*files/i);
-    if (filesMatch) {
-      return `File count dropped sharply (${filesMatch[1]} → ${filesMatch[2]} files). Check before using — your previous good save is still safe.`;
-    }
-    return raw.replace(/\bsnapshot\b/gi, "save");
-  }
-
-  function shortWarningChipLabel(rawWarning, snap = null) {
-    const raw = String(rawWarning || "");
-    if (raw.includes("0 files") || raw.includes("total 0 bytes") || snap?.file_count === 0 || snap?.total_bytes === 0) {
-      return "Empty save";
-    }
-    if (raw.includes("shrank sharply") || raw.includes("File count dropped")) {
-      return "Smaller save";
-    }
-    return "Check save";
-  }
 
   function syncDrawerHealthBanner(g, snaps = null) {
     const banner = document.getElementById("drawer-health-banner");
@@ -704,23 +606,6 @@
     } catch (err) { showToast(`Invalid Rescue Pack: ${err.message}`); }
   }
 
-  function formatDuration(sec) {
-    if (!sec || sec < 1) return "0m";
-    const h = Math.floor(sec / 3600);
-    const m = Math.floor((sec % 3600) / 60);
-    if (h > 0) return `${h}h ${m}m`;
-    if (m > 0) return `${m}m`;
-    return `${sec}s`;
-  }
-
-  function formatTimer(sec) {
-    const h = Math.floor(sec / 3600);
-    const m = Math.floor((sec % 3600) / 60);
-    const s = sec % 60;
-    const pad = (n) => String(n).padStart(2, "0");
-    return h > 0 ? `${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
-  }
-
   let liveTimerInterval = null;
   function syncLiveTimer(g) {
     clearInterval(liveTimerInterval);
@@ -742,75 +627,6 @@
     el.classList.remove("hidden");
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => el.classList.add("hidden"), 3400);
-  }
-
-  function formatBytes(bytes) {
-    if (!bytes) return "0 B";
-    const u = ["B", "KiB", "MiB", "GiB"];
-    let i = 0; let v = bytes;
-    while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
-    return `${i === 0 ? v : v.toFixed(1)} ${u[i]}`;
-  }
-
-  function formatPlaytime(raw) {
-    if (!raw) return "";
-    const m = String(raw).trim().match(/^(?:(\d+)\.)?(\d{1,2}):(\d{2}):(\d{2})/);
-    if (!m) return String(raw);
-    const days = parseInt(m[1] || "0", 10);
-    const hours = days * 24 + parseInt(m[2], 10);
-    const mins = parseInt(m[3], 10);
-    if (hours > 0) return `${hours}h ${mins}m`;
-    if (mins > 0) return `${mins}m`;
-    return "<1m";
-  }
-
-  function pluralFiles(n) {
-    return `${n} ${n === 1 ? "file" : "files"}`;
-  }
-
-  function relativeTime(unix) {
-    if (!unix) return "—";
-    const diff = Math.max(0, Math.floor(Date.now() / 1000) - unix);
-    if (diff < 60) return "just now";
-    if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
-    if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
-    const days = Math.floor(diff / 86400);
-    if (days < 30) return `${days}d ago`;
-    if (days < 365) return `${Math.floor(days / 30)}mo ago`;
-    return `${Math.floor(days / 365)}y ago`;
-  }
-
-  function greetingPrefix() {
-    const h = new Date().getHours();
-    if (h < 12) return "Good morning";
-    if (h < 18) return "Good afternoon";
-    return "Good evening";
-  }
-
-  function monogram(name) {
-    const stop = new Set(["the", "of", "and", "a", "an", "in", "on", "to", "for", "ps2", "memory", "card", "state", "slot"]);
-    const rawWords = String(name || "?").replace(/[^a-zA-Z0-9\s]/g, " ").trim().split(/\s+/).filter(Boolean);
-    const meaningful = rawWords.filter((w) => !stop.has(w.toLowerCase()));
-    const words = meaningful.length >= 1 ? meaningful : rawWords;
-    if (words.length >= 2) return (words[0][0] + words[1][0]).toUpperCase();
-    return (words[0] || "?").slice(0, 2).toUpperCase();
-  }
-
-  function hashHue(str) {
-    let h = 2166136261;
-    for (let i = 0; i < str.length; i++) {
-      h ^= str.charCodeAt(i);
-      h = Math.imul(h, 16777619);
-    }
-    return Math.abs(h) % 360;
-  }
-
-  function posterGradient(g) {
-    const meta = PLAT_META[g.sourceKind];
-    const hue = hashHue(g.gameName || g.gameId);
-    const hue2 = (hue + 42) % 360;
-    const base = meta ? meta.color : "#e85f60";
-    return `radial-gradient(circle at 24% 18%, ${base}66, transparent 58%), linear-gradient(155deg, hsl(${hue}, 42%, 26%), hsl(${hue2}, 36%, 12%))`;
   }
 
   function bestHeroSrc(g) {
