@@ -129,14 +129,152 @@ pub struct DiscoveredSave {
     pub note: Option<String>,
 }
 
+#[cfg(windows)]
+fn read_windows_user_shell_personal() -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let out = std::process::Command::new("reg")
+        .args([
+            "query",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
+            "/v",
+            "Personal",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("Personal")
+            && let Some(idx) = trimmed.find("REG_")
+        {
+            let rest = &trimmed[idx..];
+            if let Some(val) = rest.split_once(char::is_whitespace).map(|(_, v)| v.trim())
+                && !val.is_empty()
+            {
+                return Some(val.to_string());
+            }
+        }
+    }
+    None
+}
+
+#[cfg(not(windows))]
+fn read_windows_user_shell_personal() -> Option<String> {
+    None
+}
+
+/// Resolve the real Windows `Documents` directory, honouring OneDrive Known Folder Move
+/// (`User Shell Folders\Personal`) and `%OneDrive%\Documents` redirection.
+pub fn resolve_windows_documents_from(
+    home: &Path,
+    shell_personal_raw: Option<&str>,
+    onedrive_env: Option<&str>,
+) -> PathBuf {
+    let home_str = home.display().to_string();
+    if let Some(raw) = shell_personal_raw.map(str::trim).filter(|s| !s.is_empty()) {
+        let mut expanded = raw.replace("%USERPROFILE%", &home_str);
+        if let Some(od) = onedrive_env {
+            expanded = expanded.replace("%OneDrive%", od).replace("%ONEDRIVE%", od);
+        }
+        if !expanded.contains('%') {
+            if !cfg!(windows) {
+                expanded = expanded.replace('\\', "/");
+            }
+            return PathBuf::from(expanded);
+        }
+    }
+    let default_docs = home.join("Documents");
+    if !default_docs.is_dir()
+        && let Some(od) = onedrive_env
+    {
+        let od_docs = Path::new(od).join("Documents");
+        if od_docs.is_dir() {
+            return od_docs;
+        }
+    }
+    default_docs
+}
+
+/// Returns `true` when `path` points to a drive root, user home directory, top-level AppData /
+/// Documents / Saved Games container, or OS system folder that must never be treated as a game save.
+pub fn is_unsafe_save_root(path: &Path, vars: &HashMap<String, String>) -> bool {
+    let norm = |p: &str| {
+        p.trim()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase()
+    };
+    let s = norm(&path.display().to_string());
+    if s.is_empty() {
+        return true;
+    }
+    // Drive root like "c:" or "/"
+    if s.len() <= 2 && s.ends_with(':') {
+        return true;
+    }
+    // OS system folders
+    for sys_prefix in [
+        "c:\\windows",
+        "c:\\program files",
+        "c:\\program files (x86)",
+        "/usr",
+        "/bin",
+        "/sbin",
+        "/etc",
+        "/var",
+        "/system",
+    ] {
+        if s == sys_prefix || (sys_prefix == "c:\\windows" && s.starts_with("c:\\windows\\")) {
+            return true;
+        }
+    }
+    // User home or top-level container directories
+    if let Some(home) = vars.get("home") {
+        let h = norm(home);
+        if s == h || s == format!("{h}\\appdata") {
+            return true;
+        }
+    }
+    for key in [
+        "winAppData",
+        "winLocalAppData",
+        "winLocalLow",
+        "winDocuments",
+        "winSavedGames",
+        "winProgramData",
+        "winPublic",
+        "xdgConfig",
+        "xdgData",
+    ] {
+        if let Some(v) = vars.get(key)
+            && s == norm(v)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Build platform environment variable map for template expansion.
 pub fn system_template_vars() -> HashMap<String, String> {
     let mut vars = HashMap::new();
+    let onedrive = std::env::var("OneDrive").ok();
     if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
         vars.insert("home".into(), home.clone());
         if cfg!(windows) {
-            vars.insert("winDocuments".into(), format!("{home}\\Documents"));
+            let docs = resolve_windows_documents_from(
+                Path::new(&home),
+                read_windows_user_shell_personal().as_deref(),
+                onedrive.as_deref(),
+            );
+            vars.insert("winDocuments".into(), docs.display().to_string());
             vars.insert("winSavedGames".into(), format!("{home}\\Saved Games"));
+            vars.insert("winLocalLow".into(), format!("{home}\\AppData\\LocalLow"));
         } else {
             vars.insert("xdgConfig".into(), format!("{home}/.config"));
             vars.insert("xdgData".into(), format!("{home}/.local/share"));
@@ -150,6 +288,12 @@ pub fn system_template_vars() -> HashMap<String, String> {
     }
     if let Ok(pd) = std::env::var("PROGRAMDATA") {
         vars.insert("winProgramData".into(), pd);
+    }
+    if let Ok(pub_dir) = std::env::var("PUBLIC") {
+        vars.insert("winPublic".into(), pub_dir);
+    }
+    if let Some(od) = onedrive {
+        vars.insert("OneDrive".into(), od);
     }
     vars
 }
@@ -1298,10 +1442,30 @@ pub fn scan_all(
     include_missing: bool,
 ) -> Vec<DiscoveredSave> {
     let vars = system_template_vars();
+    scan_all_with_vars(
+        custom_games,
+        extra_steam_roots,
+        source_filter,
+        include_missing,
+        &vars,
+    )
+}
+
+/// Variable-injectable variant of `scan_all` for deterministic fixture testing without touching real saves.
+pub fn scan_all_with_vars(
+    custom_games: &CustomGamesFile,
+    extra_steam_roots: &[PathBuf],
+    source_filter: Option<&str>,
+    include_missing: bool,
+    vars: &HashMap<String, String>,
+) -> Vec<DiscoveredSave> {
     let mut found: Vec<DiscoveredSave> = Vec::new();
     let mut seen_ids = HashSet::new();
 
     let mut push_unique = |item: DiscoveredSave| {
+        if is_unsafe_save_root(&item.path, vars) {
+            return;
+        }
         if let Some(filter) = source_filter
             && !filter.eq_ignore_ascii_case("all")
             && !item.source_kind.eq_ignore_ascii_case(filter)
@@ -1367,7 +1531,7 @@ pub fn scan_all(
     }
 
     // 3. Other emulator save roots
-    for (kind, app, name, raw_path) in known_emulator_candidates(&vars) {
+    for (kind, app, name, raw_path) in known_emulator_candidates(vars) {
         let p = PathBuf::from(&raw_path);
         if p.is_dir() {
             let (count, bytes, mtime) = quick_dir_stats(&p);
@@ -1393,7 +1557,7 @@ pub fn scan_all(
     }
 
     // 4. Standard PC save folders (Saved Games, My Games, Documents)
-    for item in discover_standard_pc_folders(&vars) {
+    for item in discover_standard_pc_folders(vars) {
         push_unique(item);
     }
 
@@ -1411,7 +1575,7 @@ pub fn scan_all(
 
     // 6. Custom games & imported manifests
     for def in &custom_games.games {
-        let existing = resolve_existing_paths(def, &vars);
+        let existing = resolve_existing_paths(def, vars);
         if existing.is_empty() {
             if include_missing && let Some(first) = def.paths.first() {
                 push_unique(DiscoveredSave {
