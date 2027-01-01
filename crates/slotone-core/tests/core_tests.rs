@@ -2205,3 +2205,40 @@ fn tiered_retention_keeps_recent_daily_weekly_monthly_pinned_and_last_healthy() 
         assert!(!kept_ids.contains(&id.to_string()), "expected {id} pruned");
     }
 }
+
+#[test]
+fn windows_and_proton_paths_map_bidirectionally() {
+    use slotone_core::{map_proton_to_windows_path, map_windows_to_proton_path};
+    use std::collections::HashMap;
+
+    let pfx =
+        std::path::PathBuf::from("/home/deck/.local/share/Steam/steamapps/compatdata/1245620/pfx");
+    let mapped_proton = map_windows_to_proton_path(
+        r"C:\Users\Alice\AppData\Roaming\EldenRing\76561198000000000",
+        &pfx,
+    )
+    .unwrap();
+    assert_eq!(
+        mapped_proton.to_string_lossy().replace('\\', "/"),
+        "/home/deck/.local/share/Steam/steamapps/compatdata/1245620/pfx/drive_c/users/steamuser/AppData/Roaming/EldenRing/76561198000000000"
+    );
+
+    let mut vars = HashMap::new();
+    vars.insert(
+        "winAppData".to_string(),
+        r"C:\Users\Bob\AppData\Roaming".to_string(),
+    );
+    vars.insert(
+        "winDocuments".to_string(),
+        r"C:\Users\Bob\Documents".to_string(),
+    );
+    let mapped_win = map_proton_to_windows_path(
+        "/home/deck/.local/share/Steam/steamapps/compatdata/1245620/pfx/drive_c/users/steamuser/AppData/Roaming/EldenRing/76561198000000000",
+        &vars,
+    )
+    .unwrap();
+    assert_eq!(
+        mapped_win.to_string_lossy().replace('\\', "/"),
+        "C:/Users/Bob/AppData/Roaming/EldenRing/76561198000000000"
+    );
+}
