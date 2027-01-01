@@ -39,6 +39,7 @@ const STYLES_CSS: &str = include_str!("../static/styles.css");
 const IPC_JS: &str = include_str!("../static/modules/ipc.js");
 const FORMAT_JS: &str = include_str!("../static/modules/format.js");
 const HEALTH_JS: &str = include_str!("../static/modules/health.js");
+const BLOCKS_JS: &str = include_str!("../static/modules/blocks.js");
 const APP_JS: &str = include_str!("../static/app.js");
 const FONT_DISPLAY_700: &[u8] = include_bytes!("../static/fonts/bricolage-grotesque-700.woff2");
 const FONT_SANS_400: &[u8] = include_bytes!("../static/fonts/atkinson-hyperlegible-next-400.woff2");
@@ -86,7 +87,7 @@ pub(crate) fn assemble_frontend_html() -> String {
         TOKENS_CSS,
         STYLES_CSS
     );
-    let js = format!("{IPC_JS}\n{FORMAT_JS}\n{HEALTH_JS}\n{APP_JS}");
+    let js = format!("{IPC_JS}\n{FORMAT_JS}\n{HEALTH_JS}\n{BLOCKS_JS}\n{APP_JS}");
     INDEX_HTML
         .replace("/*__SLOTONE_CSS__*/", &css)
         .replace("/*__SLOTONE_JS__*/", &js)
@@ -561,6 +562,7 @@ fn handle_ipc_parsed(msg: &Value, ctx: &UiContext, cancel: &AtomicBool) -> Value
                     "latestHealthWarning": backup_health.latest_health_warning,
                     "lastHealthySnapshotId": backup_health.last_healthy_snapshot_id,
                     "lastHealthySnapshotUtc": backup_health.last_healthy_snapshot_utc,
+                    "recentBlocks": backup_health.recent_blocks,
                 });
 
                 // Merge duplicate PC save folders (e.g. Cyberpunk 2077 in Steam + Saved Games + Documents)
@@ -677,6 +679,7 @@ fn handle_ipc_parsed(msg: &Value, ctx: &UiContext, cancel: &AtomicBool) -> Value
                     "latestHealthWarning": backup_health.latest_health_warning,
                     "lastHealthySnapshotId": backup_health.last_healthy_snapshot_id,
                     "lastHealthySnapshotUtc": backup_health.last_healthy_snapshot_utc,
+                    "recentBlocks": backup_health.recent_blocks,
                     "note": it.note,
                     "hasSave": true,
                     "favorite": fav,
@@ -787,6 +790,7 @@ fn handle_ipc_parsed(msg: &Value, ctx: &UiContext, cancel: &AtomicBool) -> Value
                     "latestHealthWarning": null,
                     "lastHealthySnapshotId": null,
                     "lastHealthySnapshotUtc": null,
+                    "recentBlocks": [],
                     "note": "Installed game (no save folder linked yet)",
                     "hasSave": false,
                     "favorite": fav,
@@ -1928,6 +1932,15 @@ fn open_in_file_manager(dir: &Path) -> Result<(), String> {
     status.map(|_| ()).map_err(|e| e.to_string())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MemoryBlockSummary {
+    pub id: String,
+    pub total_bytes: u64,
+    pub is_healthy: bool,
+    pub pinned: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BackupHealthSummary {
     pub snapshot_count: usize,
@@ -1937,10 +1950,21 @@ pub(crate) struct BackupHealthSummary {
     pub latest_health_warning: Option<String>,
     pub last_healthy_snapshot_id: Option<String>,
     pub last_healthy_snapshot_utc: Option<String>,
+    pub recent_blocks: Vec<MemoryBlockSummary>,
 }
 
 pub(crate) fn summarize_backups(snaps: &[SnapshotMeta]) -> BackupHealthSummary {
     let last_healthy = snaps.iter().find(|s| s.is_healthy());
+    let recent_blocks = snaps
+        .iter()
+        .take(8)
+        .map(|s| MemoryBlockSummary {
+            id: s.id.clone(),
+            total_bytes: s.total_bytes,
+            is_healthy: s.is_healthy(),
+            pinned: s.pinned,
+        })
+        .collect();
     BackupHealthSummary {
         snapshot_count: snaps.len(),
         healthy_snapshot_count: snaps.iter().filter(|s| s.is_healthy()).count(),
@@ -1951,6 +1975,7 @@ pub(crate) fn summarize_backups(snaps: &[SnapshotMeta]) -> BackupHealthSummary {
             .and_then(|s| s.effective_health_warning().map(str::to_string)),
         last_healthy_snapshot_id: last_healthy.map(|s| s.id.clone()),
         last_healthy_snapshot_utc: last_healthy.map(|s| s.created_utc.clone()),
+        recent_blocks,
     }
 }
 
@@ -2054,7 +2079,7 @@ fn build_recent_snapshot_json(
 #[cfg(test)]
 mod tests {
     use super::{
-        APP_JS, FORMAT_JS, HEALTH_JS, INDEX_HTML, IPC_JS, STYLES_CSS, TOKENS_CSS,
+        APP_JS, BLOCKS_JS, FORMAT_JS, HEALTH_JS, INDEX_HTML, IPC_JS, STYLES_CSS, TOKENS_CSS,
         assemble_frontend_html, build_recent_snapshot_json, ensure_session_inactive,
         is_blocking_worker_action, merge_backup_health_into_game, resolve_restore_target,
         summarize_backups,
@@ -2184,6 +2209,7 @@ mod tests {
             ("ipc.js", IPC_JS),
             ("format.js", FORMAT_JS),
             ("health.js", HEALTH_JS),
+            ("blocks.js", BLOCKS_JS),
             ("app.js", APP_JS),
         ] {
             assert!(
